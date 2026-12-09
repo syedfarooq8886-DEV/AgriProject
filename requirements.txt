@@ -1,0 +1,10 @@
+Flask>=3.0,<4.0
+Flask-SQLAlchemy>=3.1,<4.0
+Flask-Login>=0.6,<1.0
+razorpay>=1.4,<2.0
+pandas>=2.1
+numpy>=1.26
+scikit-learn>=1.4
+python-dotenv>=1.0
+setuptools>=68,<81
+# Optional MySQL driver: PyMySQL>=1.1
