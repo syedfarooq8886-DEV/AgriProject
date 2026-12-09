@@ -389,15 +389,34 @@ class BulkQuote(db.Model):
     status = db.Column(db.String(30), default="pending")
 
 
+
 def create_app(test_config=None):
     app = Flask(__name__)
+
+    database_url = os.getenv("DATABASE_URL")
+
+    if database_url:
+        if database_url.startswith("postgres://"):
+            database_url = database_url.replace(
+                "postgres://", "postgresql+psycopg://", 1
+            )
+        elif database_url.startswith("postgresql://"):
+            database_url = database_url.replace(
+                "postgresql://", "postgresql+psycopg://", 1
+            )
+
     app.config.update(
         SECRET_KEY=os.getenv("SECRET_KEY") or "development-only-change-me",
-        SQLALCHEMY_DATABASE_URI=os.getenv("DATABASE_URL") or "sqlite:///" + os.path.join(ROOT, "database", "agriconnect.db").replace("\\", "/"),
+        SQLALCHEMY_DATABASE_URI=database_url or (
+            "sqlite:///" + os.path.join(
+                ROOT, "database", "agriconnect.db"
+            ).replace("\\", "/")
+        ),
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
         MAX_CONTENT_LENGTH=4 * 1024 * 1024,
         WTF_CSRF_ENABLED=True,
     )
+
     if test_config:
         app.config.update(test_config)
     db.init_app(app)
