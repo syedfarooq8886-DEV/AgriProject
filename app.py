@@ -10,6 +10,7 @@ import re
 import shutil
 import traceback
 import uuid
+from decimal import Decimal, ROUND_HALF_UP
 from datetime import date, datetime, timedelta
 from functools import wraps
 from urllib.parse import urlparse
@@ -21,10 +22,16 @@ from flask import (Flask, abort, current_app, flash, jsonify, redirect,
 from flask_login import (LoginManager, UserMixin, current_user, login_required,
                         login_user, logout_user)
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import event, func, or_
+from sqlalchemy import event, func, or_, inspect
 from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
+
+try:
+    from cryptography.fernet import Fernet, InvalidToken
+except ImportError:
+    Fernet = None
+    InvalidToken = Exception
 
 ROOT = os.path.abspath(os.path.dirname(__file__))
 load_dotenv(os.path.join(ROOT, ".env"))
@@ -81,6 +88,18 @@ class FarmerProfile(db.Model):
     phone_public = db.Column(db.Boolean, default=False, nullable=False)
     payout_account = db.Column(db.String(255))
     payout_status = db.Column(db.String(40), default="not_configured")
+    pincode = db.Column(db.String(10))
+    self_shipment_preference = db.Column(db.String(20), default="third_party")
+    bank_holder_name = db.Column(db.String(160))
+    bank_name = db.Column(db.String(160))
+    encrypted_account_number = db.Column(db.Text)
+    bank_account_mask = db.Column(db.String(4))
+    ifsc = db.Column(db.String(11))
+    upi_id = db.Column(db.String(160))
+
+    @property
+    def masked_account(self):
+        return ("**** " + self.bank_account_mask) if self.bank_account_mask else None
 
 
 class BusinessProfile(db.Model):
@@ -91,6 +110,11 @@ class BusinessProfile(db.Model):
     verification_status = db.Column(db.String(20), default="pending")
     decided_by = db.Column(db.Integer, db.ForeignKey("user.id"))
     decided_at = db.Column(db.DateTime)
+    buyer_type = db.Column(db.String(20), default="retailer")
+    delivery_address = db.Column(db.String(500))
+    district = db.Column(db.String(100))
+    state = db.Column(db.String(100))
+    pincode = db.Column(db.String(10))
 
 
 class Crop(db.Model):
@@ -130,6 +154,26 @@ class MarketPrice(db.Model):
     price_date = db.Column(db.Date, nullable=False, index=True)
     is_verified = db.Column(db.Boolean, default=False, nullable=False)
     source = db.Column(db.String(255))
+    min_price = db.Column(db.Float)
+    max_price = db.Column(db.Float)
+    arrivals_qty = db.Column(db.Float)
+    variety = db.Column(db.String(100))
+    grade = db.Column(db.String(40))
+    crop = db.relationship("Crop")
+
+
+class ModelRun(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    crop_id = db.Column(db.Integer, db.ForeignKey("crop.id"), nullable=False, index=True)
+    scope = db.Column(db.String(255), nullable=False)
+    horizon = db.Column(db.Integer, nullable=False)
+    trained_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    rows = db.Column(db.Integer, nullable=False)
+    first_date = db.Column(db.Date)
+    last_date = db.Column(db.Date)
+    metrics = db.Column(db.Text)
+    is_active = db.Column(db.Boolean, default=True, nullable=False)
+    model_path = db.Column(db.String(255))
     crop = db.relationship("Crop")
 
 
@@ -176,6 +220,14 @@ class Order(db.Model):
     delivery_date = db.Column(db.Date)
     delivery_slot = db.Column(db.String(20))
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    crop_subtotal = db.Column(db.Float)
+    cgst = db.Column(db.Float)
+    sgst = db.Column(db.Float)
+    shipping = db.Column(db.Float)
+    convenience_fee = db.Column(db.Float)
+    grand_total = db.Column(db.Float)
+    invoice_number = db.Column(db.String(40), unique=True, index=True)
+    deleted_at = db.Column(db.DateTime)
     items = db.relationship("OrderItem", backref="order", cascade="all, delete-orphan")
     buyer = db.relationship("User", foreign_keys=[buyer_id])
 
@@ -191,6 +243,15 @@ class OrderItem(db.Model):
     status = db.Column(db.String(30), default="pending", nullable=False)
     payout_status = db.Column(db.String(30), default="pending")
     stock_reduced = db.Column(db.Boolean, default=False, nullable=False)
+    crop_subtotal = db.Column(db.Float)
+    cgst = db.Column(db.Float)
+    sgst = db.Column(db.Float)
+    shipping = db.Column(db.Float)
+    convenience_fee = db.Column(db.Float)
+    grand_total = db.Column(db.Float)
+    shipment_method = db.Column(db.String(20), default="third_party")
+    shipment_status = db.Column(db.String(30), default="pending")
+    deleted_at = db.Column(db.DateTime)
     listing = db.relationship("CropListing")
     farmer = db.relationship("User", foreign_keys=[farmer_id])
 
@@ -389,6 +450,65 @@ class BulkQuote(db.Model):
     status = db.Column(db.String(30), default="pending")
 
 
+class Setting(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    key = db.Column(db.String(100), unique=True, nullable=False, index=True)
+    value = db.Column(db.Text, nullable=False)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class ShippingPartner(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(160), nullable=False)
+    contact = db.Column(db.String(160))
+    service_area = db.Column(db.String(500))
+    active = db.Column(db.Boolean, default=True, nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+class Shipment(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    order_item_id = db.Column(db.Integer, db.ForeignKey("order_item.id", ondelete="CASCADE"), unique=True, nullable=False, index=True)
+    method = db.Column(db.String(20), nullable=False, default="third_party")
+    partner_id = db.Column(db.Integer, db.ForeignKey("shipping_partner.id"))
+    tracking_reference = db.Column(db.String(160))
+    status = db.Column(db.String(30), default="ready_for_pickup", nullable=False)
+    vehicle_details = db.Column(db.String(500))
+    self_accepted = db.Column(db.Boolean, default=False, nullable=False)
+    accepted_by = db.Column(db.Integer, db.ForeignKey("user.id"))
+    accepted_at = db.Column(db.DateTime)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    order_item = db.relationship("OrderItem", foreign_keys=[order_item_id])
+    partner = db.relationship("ShippingPartner")
+
+
+class Payout(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    order_item_id = db.Column(db.Integer, db.ForeignKey("order_item.id", ondelete="CASCADE"), unique=True, nullable=False, index=True)
+    farmer_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    crop_amount = db.Column(db.Float, nullable=False)
+    shipping_credit = db.Column(db.Float, default=0.0, nullable=False)
+    due_at = db.Column(db.DateTime, nullable=False)
+    status = db.Column(db.String(30), default="waiting_for_bank_details", nullable=False, index=True)
+    bank_reference = db.Column(db.String(255))
+    paid_at = db.Column(db.DateTime)
+    failed_reason = db.Column(db.String(500))
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    order_item = db.relationship("OrderItem", foreign_keys=[order_item_id])
+    farmer = db.relationship("User", foreign_keys=[farmer_id])
+
+
+class AuditLog(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    actor_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True, index=True)
+    action = db.Column(db.String(200), nullable=False)
+    target_type = db.Column(db.String(80))
+    target_id = db.Column(db.Integer)
+    detail = db.Column(db.Text)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False, index=True)
+    actor = db.relationship("User", foreign_keys=[actor_id])
+
+
 
 def create_app(test_config=None):
     app = Flask(__name__)
@@ -431,6 +551,61 @@ def create_app(test_config=None):
                 cursor.execute("PRAGMA foreign_keys=ON")
                 cursor.close()
         db.create_all()
+        uri = app.config["SQLALCHEMY_DATABASE_URI"]
+        if uri.startswith("sqlite:"):
+            db_path = uri.replace("sqlite:///","",1)
+            if not os.path.isabs(db_path):
+                db_path = os.path.abspath(db_path)
+            migration_map = {
+                "farmer_profile": {
+                    "pincode": "VARCHAR(10)", "self_shipment_preference": "VARCHAR(20)",
+                    "bank_holder_name": "VARCHAR(160)", "bank_name": "VARCHAR(160)",
+                    "encrypted_account_number": "TEXT", "bank_account_mask": "VARCHAR(4)",
+                    "ifsc": "VARCHAR(11)", "upi_id": "VARCHAR(160)",
+                },
+                "business_profile": {
+                    "buyer_type": "VARCHAR(20)", "delivery_address": "VARCHAR(500)",
+                    "district": "VARCHAR(100)", "state": "VARCHAR(100)", "pincode": "VARCHAR(10)",
+                },
+                "order": {
+                    "crop_subtotal": "FLOAT", "cgst": "FLOAT", "sgst": "FLOAT",
+                    "shipping": "FLOAT", "convenience_fee": "FLOAT", "grand_total": "FLOAT",
+                    "invoice_number": "VARCHAR(40)", "deleted_at": "DATETIME",
+                },
+                "order_item": {
+                    "crop_subtotal": "FLOAT", "cgst": "FLOAT", "sgst": "FLOAT",
+                    "shipping": "FLOAT", "convenience_fee": "FLOAT", "grand_total": "FLOAT",
+                    "shipment_method": "VARCHAR(20)", "shipment_status": "VARCHAR(30)",
+                    "deleted_at": "DATETIME",
+                },
+            }
+            missing_migrations = []
+            for table_name, new_columns in migration_map.items():
+                columns = {column["name"] for column in inspect(db.engine).get_columns(table_name)}
+                missing_migrations.extend((table_name, name, sql_type) for name, sql_type in new_columns.items() if name not in columns)
+            columns = {column["name"] for column in inspect(db.engine).get_columns("market_price")}
+            new_columns = {
+                "min_price": "FLOAT",
+                "max_price": "FLOAT",
+                "arrivals_qty": "FLOAT",
+                "variety": "VARCHAR(100)",
+                "grade": "VARCHAR(40)",
+            }
+            missing = [name for name in new_columns if name not in columns]
+            if (missing or missing_migrations) and os.path.isfile(db_path):
+                stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                backup = os.path.join(os.path.dirname(db_path), "backup_" + stamp + ".db")
+                shutil.copy2(db_path, backup)
+                with db.engine.begin() as connection:
+                    for name, sql_type in new_columns.items():
+                        if name in missing:
+                            connection.exec_driver_sql(
+                                'ALTER TABLE market_price ADD COLUMN "{0}" {1}'.format(name, sql_type)
+                            )
+                    for table_name, name, sql_type in missing_migrations:
+                        connection.exec_driver_sql(
+                            'ALTER TABLE "{0}" ADD COLUMN "{1}" {2}'.format(table_name, name, sql_type)
+                        )
         seed_master_data()
     register_routes(app)
     register_commands(app)
@@ -452,6 +627,21 @@ def seed_master_data():
         admin = User(name=os.getenv("ADMIN_NAME", "AgriConnect Admin"), email=email.lower(), role="admin")
         admin.set_password(os.getenv("ADMIN_PASSWORD", "Admin12345"))
         db.session.add(admin)
+    defaults = {
+        "CGST_PCT": os.getenv("CGST_PCT", "2.5"),
+        "SGST_PCT": os.getenv("SGST_PCT", "2.5"),
+        "CONVENIENCE_FEE_PCT": os.getenv("CONVENIENCE_FEE_PCT", "0"),
+        "PAYOUT_SLA_HOURS": os.getenv("PAYOUT_SLA_HOURS", "24"),
+        "PAYOUT_TRIGGER": os.getenv("PAYOUT_TRIGGER", "delivered"),
+        "SHIPPING_SLABS": json.dumps([
+            {"to": 99.99, "fee": 20}, {"to": 199.99, "fee": 30},
+            {"to": 499.99, "fee": 40}, {"to": 699.99, "fee": 50},
+            {"to": 999.99, "fee": 60}, {"from": 1000, "pct": 6},
+        ]),
+    }
+    for key, value in defaults.items():
+        if not Setting.query.filter_by(key=key).first():
+            db.session.add(Setting(key=key, value=value))
     commit_or_rollback()
 
 
@@ -509,17 +699,254 @@ def market_reference(crop_id, state=None, district=None, market=None):
     return sum(x.price for x in rows) / len(rows) if rows else None
 
 
-def forecast_for_crop(crop_id, days):
-    rows = MarketPrice.query.filter_by(crop_id=crop_id).order_by(MarketPrice.price_date.asc()).all()
+def market_price_rows(crop_id, state=None, district=None, market=None):
+    query = MarketPrice.query.filter_by(crop_id=crop_id).filter(
+        MarketPrice.price_date <= date.today()
+    )
+    for column, value in (
+        (MarketPrice.state, state),
+        (MarketPrice.district, district),
+        (MarketPrice.market, market),
+    ):
+        if value:
+            query = query.filter(func.lower(column) == value.strip().lower())
+    verified_rows = query.filter_by(is_verified=True).order_by(MarketPrice.price_date.asc()).all()
+    if verified_rows:
+        return verified_rows, False
+    sample_rows = query.filter_by(
+        is_verified=False, source="SAMPLE-DEMO"
+    ).order_by(MarketPrice.price_date.asc()).all()
+    return sample_rows, bool(sample_rows)
+
+
+def parse_csv_date(value):
+    value = (value or "").strip()
+    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(value, fmt).date()
+        except ValueError:
+            continue
+    raise ValueError("unparseable date")
+
+
+def import_price_csv(path, unit="per_kg", create_missing=False, filename=None, force_sample=False):
+    filename = filename or os.path.basename(path)
+    is_sample = force_sample or "SAMPLE" in filename.upper()
+    source = "SAMPLE-DEMO" if is_sample else "CSV import " + filename + " " + datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    aliases = {
+        "crop": ("crop", "commodity"),
+        "state": ("state",),
+        "district": ("district",),
+        "market": ("market",),
+        "date": ("date", "arrival_date"),
+        "modal_price": ("modal_price", "modal price", "price"),
+        "min_price": ("min_price", "min price"),
+        "max_price": ("max_price", "max price"),
+        "arrivals_qty": ("arrivals_qty", "arrivals"),
+        "variety": ("variety",),
+        "grade": ("grade",),
+    }
+    report = {
+        "rows_read": 0, "inserted": 0, "duplicates_skipped": 0,
+        "rejected": [], "outliers": [], "date_range": None,
+        "crops_found": [],
+    }
+    crops_seen = set()
+    date_values = []
+    with open(path, "r", encoding="utf-8-sig", newline="") as source_file:
+        reader = csv.DictReader(source_file)
+        if not reader.fieldnames:
+            raise ValueError("CSV file has no headers.")
+        normalized_headers = {
+            re.sub(r"[\s_-]+", "_", name.strip().lower()).replace("__", "_"): name
+            for name in reader.fieldnames
+        }
+        for row in reader:
+            report["rows_read"] += 1
+            values = {str(key).strip().lower(): (value or "").strip() for key, value in row.items() if key}
+            def get_value(field):
+                for alias in aliases[field]:
+                    key = re.sub(r"[\s_-]+", "_", alias.lower()).replace("__", "_")
+                    if key in normalized_headers:
+                        header = normalized_headers[key]
+                        return values.get(str(header).strip().lower(), "")
+                return ""
+            crop_name = get_value("crop")
+            date_text = get_value("date")
+            modal_text = get_value("modal_price")
+            reasons = []
+            if not crop_name:
+                reasons.append("missing crop")
+            if not date_text:
+                reasons.append("missing date")
+            if not modal_text:
+                reasons.append("missing price")
+            try:
+                price_date = parse_csv_date(date_text) if date_text else None
+            except ValueError:
+                reasons.append("unparseable date")
+                price_date = None
+            try:
+                modal = float(modal_text)
+            except (TypeError, ValueError):
+                reasons.append("invalid price")
+                modal = 0.0
+            if modal <= 0:
+                reasons.append("non-positive price")
+            min_text, max_text = get_value("min_price"), get_value("max_price")
+            try:
+                min_price = float(min_text) if min_text else modal
+                max_price = float(max_text) if max_text else modal
+            except (TypeError, ValueError):
+                reasons.append("invalid min/max price")
+                min_price = max_price = modal
+            if min_price <= 0 or max_price <= 0:
+                reasons.append("non-positive price")
+            if min_price > max_price:
+                reasons.append("min_price greater than max_price")
+            if reasons:
+                report["rejected"].append({
+                    "row": report["rows_read"] + 1,
+                    "crop": crop_name or "",
+                    "reasons": "; ".join(reasons),
+                })
+                continue
+            crop = Crop.query.filter(func.lower(Crop.name) == crop_name.lower()).first()
+            if not crop:
+                if not create_missing:
+                    report["rejected"].append({
+                        "row": report["rows_read"] + 1,
+                        "crop": crop_name,
+                        "reasons": "crop not found in Crop table",
+                    })
+                    continue
+                slug = re.sub(r"[^a-z0-9]+", "-", crop_name.lower()).strip("-")
+                if not slug:
+                    report["rejected"].append({"row": report["rows_read"] + 1, "crop": crop_name, "reasons": "invalid crop name"})
+                    continue
+                crop = Crop.query.filter(func.lower(Crop.name) == crop_name.lower()).first()
+                if not crop:
+                    crop = Crop(name=crop_name, slug=slug)
+                    db.session.add(crop)
+                    db.session.flush()
+            if unit == "per_quintal":
+                modal, min_price, max_price = modal / 100.0, min_price / 100.0, max_price / 100.0
+            if modal <= 0 or modal > 1000000:
+                report["rejected"].append({"row": report["rows_read"] + 1, "crop": crop_name, "reasons": "price outside realistic range"})
+                continue
+            median = db.session.query(func.avg(MarketPrice.price)).filter(
+                MarketPrice.crop_id == crop.id
+            ).scalar()
+            if median and (modal > median * 3 or modal < median / 3):
+                report["outliers"].append({
+                    "row": report["rows_read"] + 1,
+                    "crop": crop_name,
+                    "price": round(modal, 2),
+                })
+            state = get_value("state") or None
+            district = get_value("district") or None
+            market = get_value("market") or None
+            arrivals_text = get_value("arrivals_qty")
+            try:
+                arrivals = float(arrivals_text) if arrivals_text else None
+            except (TypeError, ValueError):
+                arrivals = None
+            existing = MarketPrice.query.filter_by(
+                crop_id=crop.id, market=market, price_date=price_date
+            ).first()
+            if existing:
+                report["duplicates_skipped"] += 1
+                continue
+            db.session.add(MarketPrice(
+                crop_id=crop.id, state=state, district=district, market=market,
+                price=modal, price_date=price_date, is_verified=not is_sample,
+                source=source, min_price=min_price, max_price=max_price,
+                arrivals_qty=arrivals, variety=get_value("variety") or None,
+                grade=get_value("grade") or None,
+            ))
+            report["inserted"] += 1
+            crops_seen.add(crop.name)
+            date_values.append(price_date)
+    if date_values:
+        report["date_range"] = [min(date_values).isoformat(), max(date_values).isoformat()]
+    report["crops_found"] = sorted(crops_seen)
+    if not commit_or_rollback():
+        db.session.rollback()
+        raise RuntimeError("Could not commit imported price rows.")
+    return report
+
+
+def forecast_for_crop(crop_id, days, state=None, district=None, market=None):
+    rows, is_sample = market_price_rows(crop_id, state, district, market)
     try:
-        from ml_models.predictor import predict_price, InsufficientData
-        result = predict_price([(x.price_date, x.price) for x in rows], days)
-        result["is_sample"] = not any(x.is_verified for x in rows)
+        from ml_models.predictor import InsufficientData, predict_price
+        result = predict_price(
+            [(row.price_date, row.price) for row in rows],
+            days,
+            scope={
+                "crop_id": crop_id,
+                "state": state,
+                "district": district,
+                "market": market,
+            },
+            persist_model=not is_sample,
+        )
+        result["is_sample"] = is_sample
         return result
     except InsufficientData as exc:
-        return {"error": str(exc), "points": len(rows)}
+        return {"error": str(exc), "points": len(rows), "is_sample": is_sample}
     except ValueError as exc:
-        return {"error": str(exc), "points": len(rows)}
+        return {"error": str(exc), "points": len(rows), "is_sample": is_sample}
+
+
+def train_and_register_models(horizon):
+    from ml_models.predictor import predict_price
+
+    trained = 0
+    min_points = int(os.getenv("MIN_TRAIN_POINTS", "40"))
+    for crop in Crop.query.all():
+        rows = market_price_rows(crop.id)[0]
+        if len(rows) < max(min_points, 3 * horizon):
+            continue
+        observations = [(row.price_date, row.price) for row in rows]
+        try:
+            result = predict_price(
+                observations,
+                horizon,
+                scope={"crop_id": crop.id, "scope": "all-markets"},
+                persist_model=True,
+            )
+        except Exception:
+            continue
+        distinct_dates = sorted({row.price_date for row in rows})
+        from ml_models.predictor import save_model_bundle
+        scope_name = "All-market crop average"
+        from ml_models.predictor import _model_paths
+        model_path, _, _, _ = _model_paths(
+            {"crop_id": crop.id, "scope": "all-markets"}, None
+        )
+        db.session.query(ModelRun).filter_by(crop_id=crop.id, horizon=horizon).update({"is_active": False})
+        db.session.add(ModelRun(
+            crop_id=crop.id,
+            scope=scope_name,
+            horizon=horizon,
+            rows=len(distinct_dates),
+            first_date=distinct_dates[0],
+            last_date=distinct_dates[-1],
+            metrics=json.dumps({
+                key: result[key]
+                for key in (
+                    "mae", "rmse", "mape", "directional_accuracy",
+                    "baseline_mae", "baseline_name", "beats_baseline",
+                    "validation_samples",
+                )
+            }),
+            is_active=True,
+            model_path=os.path.relpath(model_path, ROOT).replace("\\", "/"),
+        ))
+        trained += 1
+    commit_or_rollback()
+    return trained
 
 
 def fair_range(crop_id, reference, market=None, grade=None):
@@ -549,6 +976,141 @@ def valid_image(file):
     return name
 
 
+def setting_value(key, default):
+    row = Setting.query.filter_by(key=key).first()
+    return row.value if row else default
+
+
+def money(value):
+    return Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def shipping_for_subtotal(subtotal):
+    amount = money(subtotal)
+    try:
+        slabs = json.loads(setting_value("SHIPPING_SLABS", "[]"))
+    except Exception:
+        slabs = []
+    for slab in slabs:
+        upper = slab.get("to")
+        lower = slab.get("from")
+        if upper is not None and amount <= Decimal(str(upper)):
+            return money(slab.get("fee", 0))
+        if lower is not None and amount >= Decimal(str(lower)):
+            if "pct" in slab:
+                return money(amount * Decimal(str(slab["pct"])) / Decimal("100"))
+    if amount < Decimal("100"):
+        return money("20")
+    if amount < Decimal("200"):
+        return money("30")
+    if amount < Decimal("500"):
+        return money("40")
+    if amount < Decimal("700"):
+        return money("50")
+    if amount < Decimal("1000"):
+        return money("60")
+    return money(amount * Decimal("0.06"))
+
+
+def calculate_checkout_charges(crop_subtotal, shipment_subtotals=None):
+    subtotal = money(crop_subtotal)
+    cgst_pct = Decimal(str(setting_value("CGST_PCT", os.getenv("CGST_PCT", "2.5"))))
+    sgst_pct = Decimal(str(setting_value("SGST_PCT", os.getenv("SGST_PCT", "2.5"))))
+    convenience_pct = Decimal(str(setting_value("CONVENIENCE_FEE_PCT", os.getenv("CONVENIENCE_FEE_PCT", "0"))))
+    cgst = money(subtotal * cgst_pct / Decimal("100"))
+    sgst = money(subtotal * sgst_pct / Decimal("100"))
+    if shipment_subtotals:
+        shipping = sum((shipping_for_subtotal(x) for x in shipment_subtotals), Decimal("0.00"))
+    else:
+        shipping = shipping_for_subtotal(subtotal)
+    shipping = money(shipping)
+    convenience = money(subtotal * convenience_pct / Decimal("100"))
+    grand = money(subtotal + cgst + sgst + shipping + convenience)
+    return {
+        "subtotal": subtotal,
+        "cgst": cgst,
+        "sgst": sgst,
+        "shipping": shipping,
+        "convenience": convenience,
+        "grand_total": grand,
+        "razorpay_amount_paise": int(grand * 100),
+    }
+
+
+def calculate_charges(crop_subtotal, shipment_subtotals=None):
+    return calculate_checkout_charges(crop_subtotal, shipment_subtotals)
+
+
+def audit(action, target_type=None, target_id=None, detail=None, actor_id=None):
+    db.session.add(AuditLog(
+        actor_id=actor_id if actor_id is not None else (current_user.id if current_user.is_authenticated else None),
+        action=action[:200],
+        target_type=target_type,
+        target_id=target_id,
+        detail=detail,
+    ))
+
+
+def encryption_cipher():
+    key = os.getenv("FIELD_ENCRYPTION_KEY", "")
+    if not key:
+        return None
+    try:
+        return Fernet(key.encode() if isinstance(key, str) else key)
+    except Exception:
+        return None
+
+
+def encrypt_account_number(value):
+    cipher = encryption_cipher()
+    if cipher:
+        return cipher.encrypt(value.encode()).decode()
+    # A key is required for production. Never store the clear account number.
+    return None
+
+
+def decrypt_account_number(value):
+    cipher = encryption_cipher()
+    if not cipher or not value:
+        return None
+    try:
+        return cipher.decrypt(value.encode()).decode()
+    except InvalidToken:
+        return None
+
+
+def next_invoice_number(order_id):
+    current = datetime.utcnow().strftime("%Y%m%d")
+    count = db.session.query(func.count(Order.id)).filter(Order.invoice_number.isnot(None)).scalar() or 0
+    return "AGRI-" + current + "-" + str(count + 1).zfill(6)
+
+
+def create_payout_for_item(item, trigger_time=None):
+    existing = Payout.query.filter_by(order_item_id=item.id).first()
+    if existing:
+        return existing
+    trigger_time = trigger_time or datetime.utcnow()
+    sla_hours = int(setting_value("PAYOUT_SLA_HOURS", os.getenv("PAYOUT_SLA_HOURS", "24")))
+    shipment = Shipment.query.filter_by(order_item_id=item.id).first()
+    shipping_credit = 0.0
+    if item.shipment_method == "self" and shipment and shipment.self_accepted:
+        shipping_credit = float(money(Decimal(str(item.shipping or 0)) * Decimal("0.90")))
+    payout = Payout(
+        order_item_id=item.id,
+        farmer_id=item.farmer_id,
+        crop_amount=float(item.amount),
+        shipping_credit=shipping_credit,
+        due_at=trigger_time + timedelta(hours=sla_hours),
+        status="waiting_for_bank_details",
+    )
+    profile = item.farmer.farmer_profile
+    if profile and profile.encrypted_account_number:
+        payout.status = "scheduled"
+    db.session.add(payout)
+    db.session.flush()
+    return payout
+
+
 def register_routes(app):
     app.jinja_env.globals["csrf_token"] = csrf_token
     app.jinja_env.globals["crop_image_url"] = crop_image_url
@@ -562,13 +1124,18 @@ def register_routes(app):
     @app.context_processor
     def common_context():
         unread = 0
+        cart_count = 0
         if current_user.is_authenticated:
             unread = EnquiryMessage.query.join(Enquiry).filter(
                 EnquiryMessage.sender_id != current_user.id,
                 EnquiryMessage.read_at.is_(None),
                 or_(Enquiry.buyer_id == current_user.id, Enquiry.farmer_id == current_user.id)
             ).count()
-        return {"unread_count": unread, "today": date.today()}
+            if current_user.role == "buyer":
+                cart_obj = Cart.query.filter_by(buyer_id=current_user.id).first()
+                if cart_obj:
+                    cart_count = db.session.query(func.count(CartItem.id)).filter_by(cart_id=cart_obj.id).scalar() or 0
+        return {"unread_count": unread, "cart_count": cart_count, "today": date.today()}
 
     @app.route("/")
     def index():
@@ -577,12 +1144,21 @@ def register_routes(app):
 
     @app.route("/register", methods=["GET", "POST"])
     def register():
+        role = request.values.get("role", "farmer")
+        return register_handler(role if role in ("farmer", "buyer") else "farmer")
+
+    @app.route("/register/<role>", methods=["GET", "POST"])
+    def register_role(role):
+        if role not in ("farmer", "buyer"):
+            abort(404)
+        return register_handler(role)
+
+    def register_handler(role):
         if request.method == "POST":
             name, email, password = request.form.get("name", "").strip(), request.form.get("email", "").strip().lower(), request.form.get("password", "")
-            role = request.form.get("role", "")
             phone = request.form.get("phone", "").strip()
-            if role not in ("farmer", "buyer") or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
-                flash("Choose Farmer or Buyer and enter a valid email.", "danger")
+            if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+                flash("Enter a valid email.", "danger")
             elif len(password) < 8 or not re.search(r"[A-Za-z]", password) or not re.search(r"\d", password):
                 flash("Password must be at least 8 characters and contain letters and numbers.", "danger")
             elif phone and not re.fullmatch(r"\+?[\d ()-]{7,20}", phone):
@@ -594,23 +1170,58 @@ def register_routes(app):
                 user.set_password(password)
                 db.session.add(user)
                 if role == "farmer":
+                    document = request.files.get("document")
+                    document_ref = None
+                    if document and document.filename:
+                        ext = document.filename.rsplit(".", 1)[-1].lower()
+                        if ext not in ("pdf", "png", "jpg", "jpeg"):
+                            db.session.rollback()
+                            flash("Farmer document must be PDF, JPG or PNG.", "danger")
+                            return redirect(url_for("register_role", role="farmer"))
+                        document_ref = "document_" + uuid.uuid4().hex + "." + ("jpg" if ext == "jpeg" else ext)
+                        document.save(os.path.join(ROOT, "static", "images", document_ref))
                     profile = FarmerProfile(village=request.form.get("village", "")[:100],
                         district=request.form.get("district", "")[:100], state=request.form.get("state", "")[:100],
+                        pincode=request.form.get("pincode", "")[:10],
                         survey_number=request.form.get("survey_number", "")[:100],
                         land_size=float(request.form.get("land_size") or 0) or None,
-                        id_last4=re.sub(r"\D", "", request.form.get("id_number", ""))[-4:] or None)
+                        id_last4=re.sub(r"\D", "", request.form.get("id_last4", request.form.get("id_number", "")))[-4:] or None,
+                        document_ref=document_ref,
+                        self_shipment_preference="self" if request.form.get("self_shipment") == "yes" else "third_party",
+                        verification_status="pending")
                     user.farmer_profile = profile
-                elif role == "buyer" and request.form.get("business_name"):
-                    user.business_profile = BusinessProfile(business_name=request.form["business_name"][:160], gst_number=request.form.get("gst_number", "")[:30])
+                elif role == "buyer":
+                    buyer_type = request.form.get("buyer_type", "retailer")
+                    if buyer_type not in ("retailer", "wholesaler"):
+                        buyer_type = "retailer"
+                    user.business_profile = BusinessProfile(
+                        buyer_type=buyer_type,
+                        business_name=request.form.get("business_name", "")[:160] or None,
+                        gst_number=request.form.get("gst_number", "")[:30] or None,
+                        delivery_address=request.form.get("delivery_address", "")[:500],
+                        district=request.form.get("district", "")[:100],
+                        state=request.form.get("state", "")[:100],
+                        pincode=request.form.get("pincode", "")[:10],
+                        verification_status="verified")
                 if commit_or_rollback():
                     flash("Registration successful. Farmer accounts require verification before listing.", "success")
-                    return redirect(url_for("login"))
+                    return redirect(url_for("login_role", role=role))
                 flash("Could not save your registration. Please try again.", "danger")
-            return redirect(url_for("register"))
-        return render_template("register.html")
+            return redirect(url_for("register_role", role=role))
+        return render_template("register.html", role=role)
 
     @app.route("/login", methods=["GET", "POST"])
     def login():
+        role = request.values.get("role", "legacy")
+        return login_handler(role if role in ("admin", "farmer", "buyer", "legacy") else "legacy")
+
+    @app.route("/login/<role>", methods=["GET", "POST"])
+    def login_role(role):
+        if role not in ("admin", "farmer", "buyer"):
+            abort(404)
+        return login_handler(role)
+
+    def login_handler(role):
         if request.method == "POST":
             email = request.form.get("email", "").strip().lower()
             attempts = session.get("login_attempts", 0)
@@ -618,6 +1229,11 @@ def register_routes(app):
                 flash("Too many login attempts. Please wait and try again.", "danger")
             else:
                 user = User.query.filter_by(email=email).first()
+                if user and role in ("admin", "farmer", "buyer") and user.role != role:
+                    role_name = {"admin": "admin", "farmer": "farmer", "buyer": "buyer"}[role]
+                    session["login_attempts"] = attempts + 1
+                    flash("This is the " + role_name + " login.", "danger")
+                    return redirect(url_for("login_role", role=role))
                 if user and user.active and user.check_password(request.form.get("password", "")):
                     login_user(user)
                     session["login_attempts"] = 0
@@ -628,8 +1244,8 @@ def register_routes(app):
                     return redirect(url_for("dashboard"))
                 session["login_attempts"] = attempts + 1
                 flash("Email or password is incorrect, or the account is inactive.", "danger")
-            return redirect(url_for("login"))
-        return render_template("login.html")
+            return redirect(url_for("login_role", role=role))
+        return render_template("login.html", role=role)
 
     @app.route("/logout")
     @login_required
@@ -656,7 +1272,14 @@ def register_routes(app):
         preorders = PreOrder.query.join(CropListing).filter(CropListing.farmer_id == current_user.id).order_by(PreOrder.created_at.desc()).all()
         profile = current_user.farmer_profile
         support = SupportPrice.query.filter(SupportPrice.valid_from <= date.today()).filter(or_(SupportPrice.valid_to.is_(None), SupportPrice.valid_to >= date.today())).all()
-        return render_template("farmer_dashboard.html", listings=listings, orders=orders, enquiries=enquiries, profile=profile, support_prices=support, schemes=Scheme.query.order_by(Scheme.name).all(), preorders=preorders)
+        payouts = Payout.query.filter_by(farmer_id=current_user.id).all()
+        paid = sum((p.crop_amount + p.shipping_credit for p in payouts if p.status == "paid"), 0.0)
+        pending = sum((p.crop_amount + p.shipping_credit for p in payouts if p.status != "paid"), 0.0)
+        shipping_received = sum((p.shipping_credit for p in payouts if p.status == "paid"), 0.0)
+        shipping_pending = sum((p.shipping_credit for p in payouts if p.status != "paid"), 0.0)
+        selling = sum((i.amount for i in orders if i.order.status in ("paid", "delivered", "out_for_delivery", "shipped", "packed", "accepted")), 0.0)
+        return render_template("farmer_dashboard.html", listings=listings, orders=orders, enquiries=enquiries, profile=profile, support_prices=support, schemes=Scheme.query.order_by(Scheme.name).all(), preorders=preorders,
+                               payouts=payouts, paid=paid, pending=pending, shipping_received=shipping_received, shipping_pending=shipping_pending, selling=selling)
 
     @app.route("/buyer")
     @role_required("buyer")
@@ -678,7 +1301,26 @@ def register_routes(app):
         requests = PriceRequest.query.filter_by(status="pending").all()
         needs_refund = Order.query.filter_by(status="needs_refund").all()
         businesses = BusinessProfile.query.filter_by(verification_status="pending").all()
-        return render_template("admin_dashboard.html", stats=stats, pending=pending, requests=requests, needs_refund=needs_refund, crops=Crop.query.order_by(Crop.name).all(), fraud_flags=FraudFlag.query.filter_by(resolved=False).all(), chart_crop=Crop.query.order_by(Crop.name).first(), businesses=businesses, users=User.query.filter(User.role != "admin").order_by(User.created_at.desc()).all(), payments=Payment.query.order_by(Payment.created_at.desc()).limit(30).all(), order_items=OrderItem.query.order_by(OrderItem.id.desc()).limit(50).all())
+        collected_orders = (
+            Order.query.join(Payment, Payment.order_id == Order.id)
+            .filter(Payment.status.in_(("paid", "cod_collected")))
+            .filter(Order.deleted_at.is_(None))
+            .all()
+        )
+        paid_orders = collected_orders
+        subtotal = sum((o.crop_subtotal if o.crop_subtotal is not None else o.total for o in paid_orders), 0.0)
+        cgst = sum((o.cgst or 0 for o in paid_orders), 0.0)
+        sgst = sum((o.sgst or 0 for o in paid_orders), 0.0)
+        shipping = sum((o.shipping or 0 for o in paid_orders), 0.0)
+        convenience = sum((o.convenience_fee or 0 for o in paid_orders), 0.0)
+        gross_grand = sum((o.grand_total if o.grand_total is not None else o.total for o in paid_orders), 0.0)
+        processed_refunds = db.session.query(func.coalesce(func.sum(Refund.amount_paise), 0)).filter(Refund.status == "processed").scalar() or 0
+        grand = round(max(gross_grand - (processed_refunds / 100.0), 0.0), 2)
+        payouts = Payout.query.order_by(Payout.due_at.asc()).all()
+        audit_logs = AuditLog.query.order_by(AuditLog.created_at.desc()).limit(100).all()
+        return render_template("admin_dashboard.html", stats=stats, pending=pending, requests=requests, needs_refund=needs_refund, crops=Crop.query.order_by(Crop.name).all(), fraud_flags=FraudFlag.query.filter_by(resolved=False).all(), chart_crop=Crop.query.order_by(Crop.name).first(), businesses=businesses, users=User.query.filter(User.role != "admin").order_by(User.created_at.desc()).all(), payments=Payment.query.order_by(Payment.created_at.desc()).limit(30).all(), order_items=OrderItem.query.order_by(OrderItem.id.desc()).limit(50).all(),
+                               transaction_totals={"subtotal":subtotal,"cgst":cgst,"sgst":sgst,"shipping":shipping,"convenience":convenience,"grand":grand},
+                               payouts=payouts, audit_logs=audit_logs, shipping_partners=ShippingPartner.query.filter_by(active=True).all())
 
     @app.route("/marketplace")
     def marketplace():
@@ -911,15 +1553,30 @@ def register_routes(app):
 
     @app.route("/api/forecast/<int:crop_id>/<int:days>")
     def forecast_api(crop_id, days):
+        location = {
+            key: request.args.get(key, "").strip()[:100] or None
+            for key in ("state", "district", "market")
+        }
         if days == 0:
             if not db.session.get(Crop, crop_id):
                 abort(404)
-            return jsonify({"forecasts": {str(period): forecast_for_crop(crop_id, period) for period in (7, 15, 30)}})
+            return jsonify({
+                "forecasts": {
+                    str(period): forecast_for_crop(
+                        crop_id, period, state=location["state"],
+                        district=location["district"], market=location["market"]
+                    )
+                    for period in (7, 15, 30)
+                }
+            })
         if days not in (7, 15, 30):
             return jsonify({"error": "Choose 7, 15 or 30 days."}), 400
         if not db.session.get(Crop, crop_id):
             abort(404)
-        return jsonify(forecast_for_crop(crop_id, days))
+        return jsonify(forecast_for_crop(
+            crop_id, days, state=location["state"],
+            district=location["district"], market=location["market"]
+        ))
 
     @app.route("/enquiry/start/<int:listing_id>", methods=["POST"])
     @role_required("buyer")
@@ -989,7 +1646,18 @@ def register_routes(app):
     def cart():
         obj = Cart.query.filter_by(buyer_id=current_user.id).first()
         items = CartItem.query.filter_by(cart_id=obj.id).all() if obj else []
-        return render_template("cart.html", items=items, total=sum(x.quantity * x.listing.price_per_kg for x in items))
+        subtotal = sum((x.quantity * x.listing.price_per_kg for x in items), 0.0)
+        farmer_subtotals = {}
+        for x in items:
+            farmer_id = x.listing.farmer_id
+            farmer_subtotals[farmer_id] = farmer_subtotals.get(farmer_id, 0.0) + x.quantity * x.listing.price_per_kg
+        charges = calculate_checkout_charges(subtotal, list(farmer_subtotals.values()))
+        return render_template(
+            "cart.html", items=items, subtotal=float(charges["subtotal"]), gst=float(charges["cgst"] + charges["sgst"]),
+            shipping=float(charges["shipping"]), total=float(charges["grand_total"]),
+            cgst=float(charges["cgst"]), sgst=float(charges["sgst"]),
+            convenience=float(charges["convenience"]),
+        )
 
     @app.route("/cart/add/<int:listing_id>", methods=["POST"])
     @role_required("buyer")
@@ -1018,11 +1686,78 @@ def register_routes(app):
             flash("Could not update cart.", "danger")
         return redirect(url_for("cart"))
 
+    @app.route("/cart/remove/<int:item_id>", methods=["POST"])
+    @role_required("buyer")
+    def cart_remove(item_id):
+        item = db.get_or_404(CartItem, item_id)
+        cart_obj = db.session.get(Cart, item.cart_id)
+        if not cart_obj or cart_obj.buyer_id != current_user.id:
+            abort(404)
+        db.session.delete(item)
+        if commit_or_rollback():
+            flash("Item removed from cart", "success")
+        else:
+            flash("Could not remove item from cart.", "danger")
+        return redirect(url_for("cart"))
+
+    @app.route("/cart/update/<int:item_id>", methods=["POST"])
+    @role_required("buyer")
+    def cart_update(item_id):
+        item = db.get_or_404(CartItem, item_id)
+        cart_obj = db.session.get(Cart, item.cart_id)
+        if not cart_obj or cart_obj.buyer_id != current_user.id:
+            abort(404)
+        try:
+            quantity = float(request.form.get("quantity", ""))
+        except (TypeError, ValueError):
+            flash("Enter a valid quantity.", "danger")
+            return redirect(url_for("cart"))
+        if quantity == 0:
+            db.session.delete(item)
+            if commit_or_rollback():
+                flash("Item removed from cart", "success")
+            else:
+                flash("Could not update cart.", "danger")
+            return redirect(url_for("cart"))
+        listing = item.listing
+        if listing.status != "active":
+            flash("This listing is no longer active.", "danger")
+        elif quantity < 1:
+            flash("Quantity must be at least 1 kg.", "danger")
+        elif quantity > listing.quantity_kg:
+            flash("Quantity exceeds available stock.", "danger")
+        else:
+            item.quantity = quantity
+            if not commit_or_rollback():
+                flash("Could not update cart.", "danger")
+            else:
+                flash("Cart quantity updated.", "success")
+        return redirect(url_for("cart"))
+
+    @app.route("/cart/clear", methods=["POST"])
+    @role_required("buyer")
+    def cart_clear():
+        cart_obj = Cart.query.filter_by(buyer_id=current_user.id).first()
+        if cart_obj:
+            CartItem.query.filter_by(cart_id=cart_obj.id).delete()
+            if not commit_or_rollback():
+                flash("Could not clear cart.", "danger")
+                return redirect(url_for("cart"))
+        flash("Cart cleared.", "success")
+        return redirect(url_for("cart"))
+
     @app.route("/checkout", methods=["GET", "POST"])
     @role_required("buyer")
     def checkout():
         cart_obj = Cart.query.filter_by(buyer_id=current_user.id).first()
         items = CartItem.query.filter_by(cart_id=cart_obj.id).all() if cart_obj else []
+        stale = [
+            item for item in items
+            if item.listing.status != "active" or item.quantity > item.listing.quantity_kg
+        ]
+        if stale:
+            flash("Fix or remove stale cart items before checkout.", "danger")
+            return redirect(url_for("cart"))
         if request.method == "POST":
             if not items:
                 flash("Your cart is empty.", "danger")
@@ -1030,40 +1765,83 @@ def register_routes(app):
             method = request.form.get("payment_method", "online")
             if method not in ("online", "cod"):
                 method = "online"
-            total = sum(x.quantity * x.listing.price_per_kg for x in items)
-            if method == "online" and int(round(total * 100)) < 100:
+            subtotal = sum((x.quantity * x.listing.price_per_kg for x in items), 0.0)
+            farmer_subtotals = {}
+            farmer_items = {}
+            for x in items:
+                farmer_id = x.listing.farmer_id
+                farmer_subtotals[farmer_id] = farmer_subtotals.get(farmer_id, 0.0) + x.quantity * x.listing.price_per_kg
+                farmer_items.setdefault(farmer_id, []).append(x)
+            shipping_allocations = {}
+            for farmer_id, farmer_cart_items in farmer_items.items():
+                farmer_shipping = shipping_for_subtotal(farmer_subtotals[farmer_id])
+                farmer_total = Decimal(str(farmer_subtotals[farmer_id]))
+                allocated_shipping = Decimal("0.00")
+                cumulative_subtotal = Decimal("0.00")
+                for index, cart_item in enumerate(farmer_cart_items):
+                    if index == len(farmer_cart_items) - 1:
+                        line_shipping = farmer_shipping - allocated_shipping
+                    else:
+                        line_subtotal = Decimal(str(cart_item.quantity)) * Decimal(str(cart_item.listing.price_per_kg))
+                        cumulative_subtotal += line_subtotal
+                        cumulative_shipping = money(farmer_shipping * cumulative_subtotal / farmer_total)
+                        line_shipping = cumulative_shipping - allocated_shipping
+                        allocated_shipping = cumulative_shipping
+                    shipping_allocations[cart_item.id] = line_shipping
+            charges = calculate_checkout_charges(subtotal, list(farmer_subtotals.values()))
+            total = float(charges["grand_total"])
+            if method == "online" and charges["razorpay_amount_paise"] < 100:
                 flash("Online payments require at least ₹1.00. Add more items or choose COD.", "danger")
                 return redirect(url_for("checkout"))
             order = Order(buyer_id=current_user.id, payment_method=method, total=total,
                           delivery_date=date.fromisoformat(request.form["delivery_date"]) if request.form.get("delivery_date") else None,
-                          delivery_slot=request.form.get("delivery_slot"))
+                          delivery_slot=request.form.get("delivery_slot"),
+                          crop_subtotal=float(charges["subtotal"]), cgst=float(charges["cgst"]),
+                          sgst=float(charges["sgst"]), shipping=float(charges["shipping"]),
+                          convenience_fee=float(charges["convenience"]), grand_total=total,
+                          invoice_number=next_invoice_number(0))
             db.session.add(order)
             db.session.flush()
             for item in items:
+                line_subtotal = item.quantity * item.listing.price_per_kg
+                line_cgst = float(money(Decimal(str(line_subtotal)) * Decimal(str(setting_value("CGST_PCT", "2.5"))) / Decimal("100")))
+                line_sgst = float(money(Decimal(str(line_subtotal)) * Decimal(str(setting_value("SGST_PCT", "2.5"))) / Decimal("100")))
+                line_shipping = float(shipping_allocations[item.id])
                 db.session.add(OrderItem(order_id=order.id, listing_id=item.listing_id, farmer_id=item.listing.farmer_id,
-                    quantity=item.quantity, unit_price=item.listing.price_per_kg, amount=item.quantity * item.listing.price_per_kg))
+                    quantity=item.quantity, unit_price=item.listing.price_per_kg, amount=line_subtotal,
+                    crop_subtotal=line_subtotal, cgst=line_cgst, sgst=line_sgst,
+                    shipping=line_shipping, convenience_fee=0.0, grand_total=line_subtotal + line_cgst + line_sgst + line_shipping,
+                    shipment_method="third_party"))
             if method == "cod":
-                db.session.add(Payment(order_id=order.id, status="cod_pending", amount_paise=int(round(total * 100))))
+                db.session.add(Payment(order_id=order.id, status="cod_pending", amount_paise=charges["razorpay_amount_paise"]))
+                CartItem.query.filter_by(cart_id=cart_obj.id).delete()
             elif not current_app.config.get("PAYMENT_MOCK"):
                 if not os.getenv("RAZORPAY_KEY_ID") or not os.getenv("RAZORPAY_KEY_SECRET"):
                     db.session.rollback()
                     flash("Payment gateway not configured. Configure Razorpay test keys or choose COD.", "danger")
                     return redirect(url_for("checkout"))
-                order_id = create_gateway_order(total, order.id)
+                order_id = create_gateway_order(float(charges["grand_total"]), order.id)
                 if not order_id:
                     db.session.rollback()
                     flash("Could not create Razorpay order. Your cart is unchanged.", "danger")
                     return redirect(url_for("checkout"))
-                db.session.add(Payment(order_id=order.id, status="created", amount_paise=int(round(total * 100)), razorpay_order_id=order_id))
+                db.session.add(Payment(order_id=order.id, status="created", amount_paise=charges["razorpay_amount_paise"], razorpay_order_id=order_id))
             else:
-                db.session.add(Payment(order_id=order.id, status="created", amount_paise=int(round(total * 100)), razorpay_order_id="test_order_" + str(order.id)))
+                db.session.add(Payment(order_id=order.id, status="created", amount_paise=charges["razorpay_amount_paise"], razorpay_order_id="test_order_" + str(order.id)))
             if commit_or_rollback():
                 flash("Order created. COD will reserve stock after farmer acceptance." if method == "cod" else "Order created. Complete payment to confirm it.", "success")
                 return redirect(url_for("payment", order_id=order.id) if method == "online" else url_for("orders"))
             flash("Could not create order.", "danger")
             return redirect(url_for("checkout"))
         total = sum(x.quantity * x.listing.price_per_kg for x in items)
-        return render_template("checkout.html", items=items, total=total)
+        farmer_subtotals = {}
+        for x in items:
+            farmer_subtotals[x.listing.farmer_id] = farmer_subtotals.get(x.listing.farmer_id, 0.0) + x.quantity * x.listing.price_per_kg
+        charges = calculate_checkout_charges(total, list(farmer_subtotals.values()))
+        return render_template("checkout.html", items=items, total=float(charges["grand_total"]),
+                               subtotal=float(charges["subtotal"]), cgst=float(charges["cgst"]),
+                               sgst=float(charges["sgst"]), shipping=float(charges["shipping"]),
+                               convenience=float(charges["convenience"]))
 
     def create_gateway_order(total, order_id):
         try:
@@ -1140,7 +1918,9 @@ def register_routes(app):
             db.session.add(Transaction(order_id=order.id, payment_id=payment.id, amount=order.total, kind="payment", reference=rp_payment_id))
         cart_obj = Cart.query.filter_by(buyer_id=order.buyer_id).first()
         if cart_obj:
-            CartItem.query.filter_by(cart_id=cart_obj.id).delete()
+            listing_ids = [item.listing_id for item in order.items]
+            if listing_ids:
+                CartItem.query.filter(CartItem.cart_id == cart_obj.id, CartItem.listing_id.in_(listing_ids)).delete(synchronize_session=False)
         return commit_or_rollback(), "Payment confirmed."
 
     @app.route("/payment/verify", methods=["POST"])
@@ -1212,8 +1992,31 @@ def register_routes(app):
     @app.route("/orders")
     @login_required
     def orders():
-        records = Order.query.filter_by(buyer_id=current_user.id).order_by(Order.created_at.desc()).all() if current_user.role == "buyer" else Order.query.join(OrderItem).filter(OrderItem.farmer_id == current_user.id).all()
-        return render_template("orders.html", orders=records)
+        if current_user.role == "admin":
+            records = Order.query.filter(
+                Order.deleted_at.is_(None)
+            ).order_by(Order.created_at.desc()).all()
+        elif current_user.role == "buyer":
+            records = Order.query.filter_by(
+                buyer_id=current_user.id
+            ).filter(Order.deleted_at.is_(None)).order_by(Order.created_at.desc()).all()
+        else:
+            records = Order.query.join(OrderItem).filter(
+                OrderItem.farmer_id == current_user.id,
+                Order.deleted_at.is_(None),
+            ).order_by(Order.created_at.desc()).distinct().all()
+        item_ids = [item.id for order in records for item in order.items]
+        shipments = {
+            shipment.order_item_id: shipment
+            for shipment in Shipment.query.filter(Shipment.order_item_id.in_(item_ids)).all()
+        } if item_ids else {}
+        return render_template(
+            "orders.html",
+            orders=records,
+            shipments=shipments,
+            shipping_partners=ShippingPartner.query.filter_by(active=True).order_by(ShippingPartner.name).all()
+            if current_user.role == "admin" else [],
+        )
 
     @app.route("/order/<int:order_id>/status", methods=["POST"])
     @role_required("farmer")
@@ -1222,10 +2025,16 @@ def register_routes(app):
         if order_item.order_id != order_id or order_item.farmer_id != current_user.id:
             abort(403)
         status = request.form.get("status")
+        shipment_method = request.form.get("shipment_method")
+        if shipment_method not in ("self", "third_party"):
+            shipment_method = "self" if request.form.get("self_shipment") == "yes" else "third_party"
         allowed = {"accepted", "rejected", "packed", "shipped", "out_for_delivery", "delivered"}
+        payment_record = Payment.query.filter_by(order_id=order_id).first()
         if status not in allowed:
             flash("Invalid order status.", "danger")
-        elif order_item.order.payment_method == "online" and order_item.order.status != "paid":
+        elif order_item.order.payment_method == "online" and (
+            payment_record is None or payment_record.status != "paid"
+        ):
             flash("Online orders can be processed only after verified payment.", "danger")
         elif status not in {
             "pending": {"accepted", "rejected"},
@@ -1238,19 +2047,52 @@ def register_routes(app):
             "rejected": {"rejected"},
         }.get(order_item.status, set()):
             flash("That order-status transition is not allowed.", "danger")
+        elif status == "accepted" and shipment_method == "self" and not request.form.get("vehicle_details", "").strip():
+            flash("Enter vehicle or delivery details when choosing self-shipment.", "danger")
+        elif order_item.shipment_method == "third_party" and status in {"shipped", "out_for_delivery", "delivered"}:
+            flash("Third-party shipment progress is managed by the admin.", "danger")
         elif order_item.order.payment_method == "cod" and status == "accepted" and not order_item.stock_reduced:
             if order_item.listing.quantity_kg < order_item.quantity:
                 flash("Insufficient stock to accept COD order.", "danger")
                 return redirect(url_for("farmer_dashboard"))
+            method = shipment_method
             order_item.listing.quantity_kg -= order_item.quantity
             order_item.stock_reduced = True
             order_item.status = status
             order_item.order.status = status
             order_item.order.payment_method = "cod"
-            pay = Payment.query.filter_by(order_id=order_id).first()
-            if pay:
-                pay.status = "cod_pending"
+            order_item.shipment_method = method
+            if payment_record:
+                payment_record.status = "cod_pending"
+            shipment = Shipment.query.filter_by(order_item_id=order_item.id).first()
+            if not shipment:
+                shipment = Shipment(order_item_id=order_item.id)
+                db.session.add(shipment)
+            shipment.method = method
+            shipment.status = "ready_for_pickup"
+            shipment.vehicle_details = request.form.get("vehicle_details", "").strip()[:500] if method == "self" else None
+            shipment.self_accepted = method == "self"
+            shipment.accepted_by = current_user.id if method == "self" else None
+            shipment.accepted_at = datetime.utcnow() if method == "self" else None
+            audit("accepted order with " + method + " shipment", "order_item", order_item.id)
             flash("COD order accepted and stock reserved.", "success")
+        elif status == "accepted":
+            method = shipment_method
+            order_item.status = status
+            order_item.order.status = status
+            order_item.shipment_method = method
+            shipment = Shipment.query.filter_by(order_item_id=order_item.id).first()
+            if not shipment:
+                shipment = Shipment(order_item_id=order_item.id)
+                db.session.add(shipment)
+            shipment.method = method
+            shipment.status = "ready_for_pickup"
+            shipment.vehicle_details = request.form.get("vehicle_details", "").strip()[:500] if method == "self" else None
+            shipment.self_accepted = method == "self"
+            shipment.accepted_by = current_user.id if method == "self" else None
+            shipment.accepted_at = datetime.utcnow() if method == "self" else None
+            audit("accepted order with " + method + " shipment", "order_item", order_item.id)
+            flash("Order accepted. " + ("You will manage self-shipment progress." if method == "self" else "Admin will manage third-party shipment progress."), "success")
         elif status == "rejected":
             if order_item.stock_reduced:
                 order_item.listing.quantity_kg += order_item.quantity
@@ -1260,7 +2102,23 @@ def register_routes(app):
             flash("Order item rejected; stock restored if it had been reserved.", "success")
         else:
             order_item.status = status
-            order_item.order.status = status
+            if all(other.status == "delivered" or other.id == order_item.id and status == "delivered" for other in order_item.order.items):
+                order_item.order.status = "delivered"
+            else:
+                order_item.order.status = status
+            shipment = Shipment.query.filter_by(order_item_id=order_item.id).first()
+            if order_item.shipment_method == "self" and shipment:
+                shipment.status = {
+                    "packed": "ready_for_pickup",
+                    "shipped": "in_transit",
+                    "out_for_delivery": "out_for_delivery",
+                    "delivered": "delivered",
+                }.get(status, shipment.status)
+                order_item.shipment_status = shipment.status
+            if status == "delivered":
+                create_payout_for_item(order_item)
+                db.session.add(Notification(user_id=order_item.farmer_id, kind="payout",
+                                            message="Delivery recorded. A 24-hour payout schedule has been started."))
             flash("Order status updated.", "success")
         commit_or_rollback()
         return redirect(url_for("farmer_dashboard"))
@@ -1287,7 +2145,19 @@ def register_routes(app):
         order = db.get_or_404(Order, order_id)
         if current_user.role != "admin" and order.buyer_id != current_user.id and not any(i.farmer_id == current_user.id for i in order.items):
             abort(403)
-        return render_template_string("{% extends 'base.html' %}{% block content %}<div class='container py-4'><h1>Invoice #{{ order.id }}</h1><p>Status: {{ order.status }} · Payment: {{ order.payment_method }}</p>{% for item in order.items %}<p>{{ item.listing.crop.name }} — {{ item.quantity }} kg × ₹{{ '%.2f'|format(item.unit_price) }} = ₹{{ '%.2f'|format(item.amount) }}</p>{% endfor %}<h3>Total ₹{{ '%.2f'|format(order.total) }}</h3></div>{% endblock %}", order=order)
+        payment_obj = Payment.query.filter_by(order_id=order.id).first()
+        subtotal = order.crop_subtotal if order.crop_subtotal is not None else order.total
+        cgst = order.cgst if order.cgst is not None else 0
+        sgst = order.sgst if order.sgst is not None else 0
+        shipping = order.shipping if order.shipping is not None else 0
+        convenience = order.convenience_fee if order.convenience_fee is not None else 0
+        grand = order.grand_total if order.grand_total is not None else order.total
+        rupees = int(round(grand))
+        words = str(rupees) + " rupees only"
+        template = """{% extends 'base.html' %}{% block title %}Invoice{% endblock %}{% block content %}<main class='container py-4 invoice'><h1>Tax Invoice / Invoice</h1><div class='invoice-meta'><p><b>Invoice number:</b> {{ order.invoice_number or ('AGRI-' ~ order.id) }}</p><p><b>Invoice date:</b> {{ order.created_at.strftime('%Y-%m-%d') }}</p><p><b>Order ID:</b> #{{ order.id }}</p><p><b>Payment method:</b> {{ order.payment_method }}</p><p><b>Transaction ID:</b> {{ payment.razorpay_payment_id if payment and payment.razorpay_payment_id else '-' }}</p><p><b>Payment status:</b> {{ payment.status if payment else order.status }}</p></div><section><h2 class='h5'>Buyer</h2><p>{{ order.buyer.name }} · {{ order.buyer.phone or '-' }} · {{ order.buyer.email }}</p><p>{{ order.buyer.business_profile.delivery_address if order.buyer.business_profile else '-' }}</p><p>Buyer type: {{ order.buyer.business_profile.buyer_type if order.buyer.business_profile else 'retailer' }} · GSTIN: {{ order.buyer.business_profile.gst_number if order.buyer.business_profile and order.buyer.business_profile.gst_number else '-' }}</p></section><table class='table table-bordered invoice-table'><thead><tr><th>Crop</th><th>Grade</th><th>Quantity</th><th>Unit price</th><th>Line amount</th></tr></thead><tbody>{% for item in order.items %}{% if current_user.role != 'farmer' or item.farmer_id == current_user.id %}<tr><td>{{ item.listing.crop.name }}</td><td>{{ item.listing.grade }}</td><td>{{ '%.2f'|format(item.quantity) }} kg</td><td>₹{{ '%.2f'|format(item.unit_price) }}</td><td>₹{{ '%.2f'|format(item.amount) }}</td></tr>{% endif %}{% endfor %}</tbody></table><section class='invoice-sellers'>{% for item in order.items|unique(attribute='farmer_id') %}<p><b>Seller:</b> {{ item.farmer.name }} · {{ item.farmer.farmer_profile.village if item.farmer.farmer_profile else '' }}, {{ item.farmer.farmer_profile.district if item.farmer.farmer_profile else '' }} · {% if item.farmer.farmer_profile and item.farmer.farmer_profile.phone_public %}{{ item.farmer.phone or '-' }}{% else %}Phone private{% endif %}</p>{% endfor %}</section><section class='invoice-totals'><p>Subtotal: ₹{{ '%.2f'|format(subtotal) }}</p><p>CGST 2.5%: ₹{{ '%.2f'|format(cgst) }}</p><p>SGST 2.5%: ₹{{ '%.2f'|format(sgst) }}</p><p>Shipping: ₹{{ '%.2f'|format(shipping) }}</p><p>Convenience fee: ₹{{ '%.2f'|format(convenience) }}</p><h2>Grand total: ₹{{ '%.2f'|format(grand) }}</h2><p><b>Amount in words:</b> {{ amount_words }}</p></section><button class='btn btn-primary print-invoice' onclick='window.print()'>Print Invoice</button></main>{% endblock %}"""
+        return render_template_string(template, order=order, payment=payment_obj, subtotal=subtotal,
+                                      cgst=cgst, sgst=sgst, shipping=shipping,
+                                      convenience=convenience, grand=grand, amount_words=words)
 
     @app.route("/admin/verify/<int:user_id>", methods=["POST"])
     @role_required("admin")
@@ -1296,15 +2166,105 @@ def register_routes(app):
         decision = request.form.get("decision")
         if decision not in ("verified", "rejected"):
             flash("Invalid verification decision.", "danger")
+        elif decision == "rejected" and not request.form.get("reason", "").strip():
+            flash("A rejection reason is required.", "danger")
         else:
             profile.verification_status = decision
             profile.verification_reason = request.form.get("reason", "")[:500]
             profile.decided_by = current_user.id
             profile.decided_at = datetime.utcnow()
+            audit("farmer verification " + decision, "farmer_profile", profile.id, profile.verification_reason)
             flash("Farmer verification " + decision + ".", "success")
             if not commit_or_rollback():
                 flash("Could not record verification.", "danger")
         return redirect(url_for("admin_dashboard"))
+
+    @app.route("/admin/settings", methods=["POST"])
+    @role_required("admin")
+    def admin_settings():
+        for key in ("CGST_PCT", "SGST_PCT", "CONVENIENCE_FEE_PCT", "PAYOUT_SLA_HOURS", "PAYOUT_TRIGGER"):
+            value = request.form.get(key)
+            if value is not None:
+                row = Setting.query.filter_by(key=key).first()
+                if not row:
+                    row = Setting(key=key)
+                    db.session.add(row)
+                row.value = str(value).strip()
+        audit("updated finance settings")
+        commit_or_rollback()
+        flash("Admin settings saved.", "success")
+        return redirect(url_for("admin_dashboard"))
+
+    @app.route("/admin/shipping-partner", methods=["POST"])
+    @role_required("admin")
+    def shipping_partner_add():
+        name = request.form.get("name", "").strip()
+        if not name:
+            flash("Shipping partner name is required.", "danger")
+        else:
+            db.session.add(ShippingPartner(name=name[:160],
+                                           contact=request.form.get("contact", "")[:160],
+                                           service_area=request.form.get("service_area", "")[:500]))
+            audit("added shipping partner", "shipping_partner", None, name)
+            commit_or_rollback()
+            flash("Shipping partner saved.", "success")
+        return redirect(url_for("admin_dashboard"))
+
+    @app.route("/admin/shipment/<int:item_id>", methods=["POST"])
+    @role_required("admin")
+    def shipment_manage(item_id):
+        item = db.get_or_404(OrderItem, item_id)
+        if item.shipment_method == "self":
+            abort(403, description="Farmer-managed self-shipment is view-only for admins.")
+        if item.status in ("pending", "paid"):
+            abort(409, description="Shipment management is available after the farmer accepts the order.")
+        if item.status == "rejected":
+            abort(409, description="Rejected orders cannot be shipped.")
+        status = request.form.get("status", "ready_for_pickup")
+        allowed_statuses = {
+            "ready_for_pickup", "picked_up", "in_transit",
+            "out_for_delivery", "delivered", "failed",
+        }
+        if status not in allowed_statuses:
+            abort(400, description="Invalid shipment status.")
+        shipment = Shipment.query.filter_by(order_item_id=item.id).first()
+        if not shipment:
+            shipment = Shipment(order_item_id=item.id)
+            db.session.add(shipment)
+        shipment.method = "third_party" if item.shipment_method != "self" else "self"
+        partner_id = request.form.get("partner_id")
+        if partner_id:
+            try:
+                partner_id = int(partner_id)
+            except ValueError:
+                abort(400, description="Select a valid shipping partner.")
+            partner = ShippingPartner.query.filter_by(id=partner_id, active=True).first()
+            if not partner:
+                abort(400, description="Select an active shipping partner.")
+            shipment.partner_id = partner.id
+        else:
+            shipment.partner_id = None
+        shipment.tracking_reference = request.form.get("tracking_reference", "")[:160] or None
+        shipment.status = status
+        shipment.self_accepted = request.form.get("self_accepted") == "yes" and item.shipment_method == "self"
+        shipment.accepted_by = current_user.id if shipment.self_accepted else None
+        shipment.accepted_at = datetime.utcnow() if shipment.self_accepted else None
+        item.shipment_status = shipment.status
+        if status == "delivered":
+            item.status = "delivered"
+            if all(other.status == "delivered" or other.id == item.id for other in item.order.items):
+                item.order.status = "delivered"
+            payout = create_payout_for_item(item)
+            if payout.status == "waiting_for_bank_details":
+                db.session.add(Notification(
+                    user_id=item.farmer_id,
+                    kind="payout",
+                    message="Your order was delivered. Add bank details to schedule your payout.",
+                ))
+        audit("updated shipment " + shipment.status, "order_item", item.id, shipment.tracking_reference)
+        commit_or_rollback()
+        flash("Shipment details saved.", "success")
+        return redirect(url_for("orders"))
 
     @app.route("/admin/business/<int:user_id>/verify", methods=["POST"])
     @role_required("admin")
@@ -1329,6 +2289,7 @@ def register_routes(app):
             flash("Admin accounts cannot be disabled from this screen.", "danger")
         else:
             user.active = request.form.get("active") == "yes"
+            audit("account " + ("activated" if user.active else "deactivated"), "user", user.id)
             if commit_or_rollback():
                 flash("Account " + ("activated." if user.active else "deactivated; order history retained."), "success")
             else:
@@ -1373,7 +2334,44 @@ def register_routes(app):
                 flash("Enter a valid price and date.", "danger")
             return redirect(url_for("price_management"))
         prices = MarketPrice.query.order_by(MarketPrice.price_date.desc()).limit(100).all()
-        return render_template("price_management.html", crops=Crop.query.all(), prices=prices)
+        coverage = []
+        for crop in Crop.query.order_by(Crop.name).all():
+            rows = MarketPrice.query.filter_by(crop_id=crop.id).all()
+            if rows:
+                dates = [row.price_date for row in rows]
+                coverage.append({
+                    "crop": crop,
+                    "first": min(dates),
+                    "last": max(dates),
+                    "days": len(set(dates)),
+                })
+        return render_template(
+            "price_management.html",
+            crops=Crop.query.all(),
+            prices=prices,
+            coverage=coverage,
+            import_report=session.pop("import_report", None),
+        )
+
+    @app.route("/admin/crops", methods=["POST"])
+    @role_required("admin")
+    def crop_management_add():
+        name = request.form.get("name", "").strip()
+        slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+        if not name or len(name) > 100 or not slug:
+            flash("Enter a crop name between 1 and 100 characters.", "danger")
+        elif Crop.query.filter(func.lower(Crop.name) == name.lower()).first():
+            flash("A crop with that name already exists.", "danger")
+        else:
+            if Crop.query.filter_by(slug=slug).first():
+                suffix = hashlib.sha256(name.casefold().encode("utf-8")).hexdigest()[:8]
+                slug = (slug[:111] + "-" + suffix)[:120]
+            db.session.add(Crop(name=name, slug=slug))
+            if commit_or_rollback():
+                flash("Crop added to the market catalog.", "success")
+            else:
+                flash("Could not add crop.", "danger")
+        return redirect(url_for("price_management"))
 
     @app.route("/admin/prices/import", methods=["POST"])
     @role_required("admin")
@@ -1383,29 +2381,34 @@ def register_routes(app):
             flash("Select a CSV file with crop, state, district, market, date and price columns.", "danger")
             return redirect(url_for("price_management"))
         try:
-            text = io.TextIOWrapper(upload.stream, encoding="utf-8-sig", newline="")
-            reader = csv.DictReader(text)
-            required = {"crop", "state", "district", "market", "date", "price"}
-            if not reader.fieldnames or not required.issubset({name.strip().lower() for name in reader.fieldnames}):
-                raise ValueError("CSV headers must include crop,state,district,market,date,price.")
-            count = 0
-            for row in reader:
-                values = {key.strip().lower(): (value or "").strip() for key, value in row.items() if key}
-                crop = Crop.query.filter(func.lower(Crop.name) == values.get("crop", "").lower()).first()
-                price = float(values["price"])
-                if not crop or price <= 0 or price > 10000000:
-                    raise ValueError("Each row needs a known crop and positive, realistic numeric price.")
-                db.session.add(MarketPrice(crop_id=crop.id, state=values.get("state") or None,
-                    district=values.get("district") or None, market=values.get("market") or None,
-                    price=price, price_date=date.fromisoformat(values["date"]), is_verified=True, source="Admin CSV import"))
-                count += 1
-            if not count:
-                raise ValueError("CSV contained no price rows.")
-            if commit_or_rollback():
-                flash(str(count) + " verified market-price row(s) imported.", "success")
-            else:
-                flash("Could not import market-price rows.", "danger")
-        except (ValueError, KeyError, UnicodeDecodeError, csv.Error) as exc:
+            filename = secure_filename(upload.filename)
+            import_dir = os.path.join(ROOT, "database", "uploads")
+            os.makedirs(import_dir, exist_ok=True)
+            path = os.path.join(import_dir, uuid.uuid4().hex + "_" + filename)
+            upload.save(path)
+            report = import_price_csv(
+                path,
+                unit=request.form.get("unit", "per_kg"),
+                create_missing=request.form.get("create_missing") == "yes",
+                filename=filename,
+            )
+            session["import_report"] = report
+            os.remove(path)
+            flash(
+                "CSV import complete: {inserted} inserted, {duplicates} duplicates skipped, {rejected} rejected, {outliers} outliers flagged.".format(
+                    inserted=report["inserted"],
+                    duplicates=report["duplicates_skipped"],
+                    rejected=len(report["rejected"]),
+                    outliers=len(report["outliers"]),
+                ),
+                "success",
+            )
+            try:
+                for horizon in (7, 15, 30):
+                    train_and_register_models(horizon)
+            except Exception:
+                current_app.logger.exception("Automatic model retraining failed")
+        except (ValueError, KeyError, UnicodeDecodeError, csv.Error, OSError, RuntimeError) as exc:
             db.session.rollback()
             flash("CSV import failed: " + str(exc), "danger")
         return redirect(url_for("price_management"))
@@ -1441,26 +2444,84 @@ def register_routes(app):
 
     @app.route("/price-prediction", methods=["GET", "POST"])
     def price_prediction():
-        selected = request.values.get("crop", "Tomato")
-        crop = Crop.query.filter_by(name=selected).first()
+        selected = request.values.get("crop", "Tomato").strip() or "Tomato"
+        crop = Crop.query.filter(func.lower(Crop.name) == selected.lower()).first()
+        selected = crop.name if crop else selected
+        location = {
+            key: request.values.get(key, "").strip()[:100] or None
+            for key in ("state", "district", "market")
+        }
         prediction = None
         error = None
         if request.values.get("crop"):
-            rows = MarketPrice.query.filter_by(crop_id=crop.id).order_by(MarketPrice.price_date.asc()).all() if crop else []
             try:
-                from ml_models.predictor import predict_price, InsufficientData
-                result = predict_price([(x.price_date, x.price) for x in rows], int(request.values.get("days", 7)))
-                result["is_sample"] = not any(r.is_verified for r in rows)
-                prediction = result
-                if current_user.is_authenticated:
-                    db.session.add(Prediction(crop_id=crop.id, user_id=current_user.id, current_price=result["current_price"],
-                        predicted_price=result["predicted_price"], days=result["days"], mae=result["mae"], points=result["points"], is_sample=not any(r.is_verified for r in rows)))
-                    commit_or_rollback()
-            except InsufficientData as exc:
-                error = str(exc)
+                days = int(request.values.get("days", 7))
+                if crop:
+                    prediction = forecast_for_crop(
+                        crop.id, days, state=location["state"],
+                        district=location["district"], market=location["market"]
+                    )
+                    if "error" in prediction:
+                        error = prediction["error"]
+                        prediction = None
+                    elif current_user.is_authenticated:
+                        db.session.add(Prediction(
+                            crop_id=crop.id,
+                            user_id=current_user.id,
+                            current_price=prediction["current_price"],
+                            predicted_price=prediction["predicted_price"],
+                            days=prediction["days"],
+                            mae=prediction["mae"],
+                            points=prediction["points"],
+                            is_sample=prediction["is_sample"],
+                        ))
+                        commit_or_rollback()
+                else:
+                    error = "Choose a crop in the market catalog."
             except (ValueError, TypeError):
                 error = "Choose a forecast period of 7, 15 or 30 days."
-        return render_template("price_prediction.html", crops=Crop.query.all(), selected=selected, prediction=prediction, error=error)
+        try:
+            selected_days = int(request.values.get("days", 7))
+        except (ValueError, TypeError):
+            selected_days = 7
+        selected_is_sample = False
+        if crop:
+            _, selected_is_sample = market_price_rows(
+                crop.id, state=location["state"], district=location["district"], market=location["market"]
+            )
+        crop_listings = []
+        if crop:
+            listing_query = CropListing.query.filter(
+                CropListing.crop_id == crop.id,
+                CropListing.status.in_(("active", "preorder")),
+                CropListing.image_filename.isnot(None),
+                CropListing.deleted_at.is_(None) if hasattr(CropListing, "deleted_at") else True,
+            )
+            if location["state"]:
+                listing_query = listing_query.filter(func.lower(CropListing.state) == location["state"].lower())
+            if location["district"]:
+                listing_query = listing_query.filter(func.lower(CropListing.district) == location["district"].lower())
+            if location["market"]:
+                listing_query = listing_query.filter(func.lower(CropListing.market) == location["market"].lower())
+            crop_listings = listing_query.order_by(CropListing.created_at.desc()).limit(6).all()
+            if not crop_listings:
+                crop_listings = CropListing.query.filter(
+                    CropListing.crop_id == crop.id,
+                    CropListing.status.in_(("active", "preorder")),
+                    CropListing.image_filename.isnot(None),
+                ).order_by(CropListing.created_at.desc()).limit(6).all()
+        return render_template(
+            "price_prediction.html",
+            crops=Crop.query.order_by(Crop.name).all(),
+            selected=selected,
+            selected_crop=crop,
+            crop_listings=crop_listings,
+            selected_days=selected_days if selected_days in (7, 15, 30) else 7,
+            location=location,
+            prediction=prediction,
+            error=error,
+            selected_is_sample=selected_is_sample,
+        )
 
     @app.route("/api/price-history/<int:crop_id>")
     def price_history(crop_id):
@@ -1488,21 +2549,55 @@ def register_routes(app):
     @app.route("/profile/payout", methods=["POST"])
     @role_required("farmer")
     def payout_profile():
-        value = request.form.get("payout_account", "").strip()
-        is_upi = bool(re.fullmatch(r"[A-Za-z0-9._-]{2,100}@[A-Za-z]{2,30}", value))
-        is_bank = bool(re.fullmatch(r"\d{8,18}", value))
-        if not (is_upi or is_bank):
-            flash("Enter a valid UPI ID or 8–18 digit bank account identifier.", "danger")
+        legacy = request.form.get("payout_account", "").strip()
+        if legacy and not request.form.get("account_number"):
+            if not re.fullmatch(r"[A-Za-z0-9._-]{2,100}@[A-Za-z]{2,30}", legacy):
+                flash("Enter a valid UPI ID.", "danger")
+                return redirect(url_for("farmer_dashboard"))
+            profile = current_user.farmer_profile
+            profile.payout_account = legacy
+            profile.upi_id = legacy
+            profile.payout_status = "details_recorded_not_settled"
+            for duplicate in FarmerProfile.query.filter(FarmerProfile.payout_account.isnot(None)).all():
+                if duplicate.user_id != current_user.id and duplicate.payout_account == legacy:
+                    db.session.add(FraudFlag(user_id=current_user.id, category="duplicate_payout_account", detail="Payout account matches another farmer profile"))
+                    db.session.add(FraudFlag(user_id=duplicate.user_id, category="duplicate_payout_account", detail="Payout account matches another farmer profile"))
+            audit("saved payout UPI details", "farmer_profile", profile.id)
+            commit_or_rollback()
+            flash("Payout UPI saved privately.", "success")
+            return redirect(url_for("farmer_dashboard"))
+        holder = request.form.get("bank_holder_name", "").strip()
+        bank_name = request.form.get("bank_name", "").strip()
+        account = re.sub(r"\D", "", request.form.get("account_number", "").strip())
+        account_confirm = re.sub(r"\D", "", request.form.get("account_number_confirm", "").strip())
+        ifsc = request.form.get("ifsc", "").strip().upper()
+        upi = request.form.get("upi_id", "").strip()
+        if not holder or not bank_name or not account or account != account_confirm:
+            flash("Enter the account holder, bank name and matching account numbers.", "danger")
+            return redirect(url_for("farmer_dashboard"))
+        if not re.fullmatch(r"\d{8,18}", account):
+            flash("Account number must contain 8 to 18 digits.", "danger")
+            return redirect(url_for("farmer_dashboard"))
+        if not re.fullmatch(r"[A-Z]{4}0[A-Z0-9]{6}", ifsc):
+            flash("Enter a valid IFSC code.", "danger")
+            return redirect(url_for("farmer_dashboard"))
+        if upi and not re.fullmatch(r"[A-Za-z0-9._-]{2,100}@[A-Za-z]{2,30}", upi):
+            flash("Enter a valid UPI ID.", "danger")
             return redirect(url_for("farmer_dashboard"))
         profile = current_user.farmer_profile
-        matching = FarmerProfile.query.filter(FarmerProfile.payout_account.isnot(None), func.lower(FarmerProfile.payout_account) == value.lower()).all()
-        profile.payout_account = value
+        encrypted = encrypt_account_number(account)
+        if encrypted is None:
+            flash("Bank encryption is not configured. Set FIELD_ENCRYPTION_KEY before saving bank details.", "danger")
+            return redirect(url_for("farmer_dashboard"))
+        profile.bank_holder_name = holder
+        profile.bank_name = bank_name
+        profile.encrypted_account_number = encrypted
+        profile.bank_account_mask = account[-4:]
+        profile.ifsc = ifsc
+        profile.upi_id = upi or None
+        profile.payout_account = "BANK **** " + account[-4:]
         profile.payout_status = "details_recorded_not_settled"
-        for duplicate in matching:
-            if duplicate.user_id != current_user.id:
-                details = "Payout account matches another farmer profile; administrator review required."
-                db.session.add(FraudFlag(user_id=current_user.id, category="duplicate_payout_account", detail=details))
-                db.session.add(FraudFlag(user_id=duplicate.user_id, category="duplicate_payout_account", detail=details))
+        audit("saved bank payout details", "farmer_profile", profile.id)
         if commit_or_rollback():
             flash("Payout details saved privately. This does not initiate a transfer.", "success")
         else:
@@ -1532,6 +2627,14 @@ def register_routes(app):
                 rid = "mock_refund_" + uuid.uuid4().hex
             db.session.add(Refund(payment_id=payment_obj.id, amount_paise=amount, status="processed", razorpay_refund_id=rid))
             db.session.add(Transaction(order_id=payment_obj.order_id, payment_id=payment_obj.id, amount=amount / 100, kind="refund", reference=rid))
+            for item in db.session.get(Order, payment_obj.order_id).items:
+                payout = Payout.query.filter_by(order_item_id=item.id).first()
+                if payout:
+                    if payout.status != "paid":
+                        payout.status = "cancelled_refund"
+                    else:
+                        payout.status = "recovery_required"
+                        payout.failed_reason = "Refund processed after payout"
             if commit_or_rollback():
                 flash("Refund recorded with provider reference " + rid + ".", "success")
             else:
@@ -1547,6 +2650,13 @@ def register_routes(app):
             flash("Enter the bank or settlement reference before marking payout settled.", "danger")
         else:
             item.payout_status = "settled"
+            payout = Payout.query.filter_by(order_item_id=item.id).first()
+            if payout:
+                payout.status = "paid"
+                payout.bank_reference = ref
+                payout.paid_at = datetime.utcnow()
+                db.session.add(Notification(user_id=item.farmer_id, kind="payout", message="Payout marked paid. Bank reference: " + ref))
+                audit("marked payout paid", "payout", payout.id, "Bank reference recorded")
             if not Transaction.query.filter_by(order_id=item.order_id, kind="payout").filter_by(reference=ref).first():
                 db.session.add(Transaction(order_id=item.order_id, amount=item.amount, kind="payout", reference=ref, status="externally_settled"))
             if commit_or_rollback():
@@ -1798,6 +2908,33 @@ def register_commands(app):
         seed_master_data()
         click.echo("Database reset complete.")
 
+    @app.cli.command("import-prices")
+    @click.argument("path")
+    @click.option("--unit", type=click.Choice(["per_kg", "per_quintal"]), default="per_kg")
+    @click.option("--create-missing/--no-create-missing", default=False)
+    @click.option("--sample", "force_sample", is_flag=True, help="Mark file as synthetic SAMPLE-DEMO data")
+    def import_prices(path, unit, create_missing, force_sample):
+        resolved = os.path.abspath(path)
+        if not os.path.isfile(resolved):
+            raise click.ClickException("CSV file not found: " + resolved)
+        report = import_price_csv(
+            resolved, unit=unit, create_missing=create_missing,
+            filename=os.path.basename(resolved),
+            force_sample=force_sample,
+        )
+        train_and_register_models(7)
+        train_and_register_models(15)
+        train_and_register_models(30)
+        click.echo(json.dumps(report, indent=2, sort_keys=True))
+
+    @app.cli.command("train-models")
+    def train_models():
+        counts = {
+            str(horizon): train_and_register_models(horizon)
+            for horizon in (7, 15, 30)
+        }
+        click.echo(json.dumps(counts, sort_keys=True))
+
     @app.cli.command("seed-demo")
     def seed_demo():
         for crop in Crop.query.all():
@@ -1812,6 +2949,66 @@ def register_commands(app):
             click.echo("Synthetic sample prices seeded; excluded from verified pricing.")
         else:
             raise click.ClickException("Could not seed sample prices.")
+
+    @app.cli.command("train-price-models")
+    def train_price_models():
+        from ml_models.predictor import save_model_bundle
+        from ml_models.train_model import fit_model_bundle
+
+        grouped = {}
+        rows = MarketPrice.query.filter_by(is_verified=True).filter(
+            MarketPrice.price_date <= date.today()
+        ).order_by(
+            MarketPrice.crop_id, MarketPrice.state, MarketPrice.district,
+            MarketPrice.market, MarketPrice.price_date
+        ).all()
+        for row in rows:
+            scope = (row.crop_id, row.state, row.district, row.market)
+            grouped.setdefault(scope, []).append((row.price_date, row.price))
+
+        trained = 0
+        for scope_values, observations in grouped.items():
+            crop_id, state, district, market = scope_values
+            scope = {
+                "crop_id": crop_id,
+                "state": state,
+                "district": district,
+                "market": market,
+            }
+            try:
+                bundle = fit_model_bundle(observations)
+            except ValueError as exc:
+                click.echo(
+                    "Skipped crop " + str(crop_id) + " at "
+                    + (market or district or state or "all regions")
+                    + ": " + str(exc)
+                )
+                continue
+            save_model_bundle(bundle, scope)
+            trained += 1
+
+        if not trained:
+            raise click.ClickException(
+                "No verified crop/location series had enough valid data to train."
+            )
+        click.echo(
+            "Trained " + str(trained)
+            + " verified crop/location model(s); metrics saved to ml_models/metrics.json."
+        )
+
+    @app.cli.command("run-settlements")
+    def run_settlements():
+        trigger = setting_value("PAYOUT_TRIGGER", os.getenv("PAYOUT_TRIGGER", "delivered")).lower()
+        created = 0
+        for item in OrderItem.query.all():
+            eligible = item.status == "delivered" if trigger == "delivered" else item.order.status == "paid"
+            if eligible:
+                before = Payout.query.filter_by(order_item_id=item.id).first()
+                create_payout_for_item(item)
+                if before is None:
+                    created += 1
+        commit_or_rollback()
+        click.echo("Created or found " + str(created) + " new payout record(s); existing records were unchanged.")
 
     @app.cli.command("run-subscriptions")
     def run_subscriptions():
@@ -1986,17 +3183,28 @@ def register_commands(app):
                 listing = CropListing.query.filter_by(status="active").first()
                 lid = listing.id
                 initial = listing.quantity_kg
+                second_listing = CropListing(
+                    crop_id=listing.crop_id, farmer_id=listing.farmer_id, quantity_kg=10,
+                    price_per_kg=listing.price_per_kg, location="Second test plot",
+                    harvest_date=date.today() + timedelta(days=1), grade="A", status="active",
+                )
+                db.session.add(second_listing)
+                db.session.commit()
+                second_lid = second_listing.id
             post("/cart/add/"+str(lid), {"quantity":str(initial+1)})
             with test_app.app_context():
                 assert Cart.query.filter_by(buyer_id=User.query.filter_by(email="buyer@test.local").first().id).first() is None
             post("/cart/add/"+str(lid), {"quantity":"2"})
+            post("/cart/add/"+str(second_lid), {"quantity":"2"})
             assert client.get("/cart").status_code == 200
             post("/checkout", {"payment_method":"online"})
             with test_app.app_context():
                 order = Order.query.filter_by(buyer_id=User.query.filter_by(email="buyer@test.local").first().id,payment_method="online").order_by(Order.id.desc()).first()
                 pay = Payment.query.filter_by(order_id=order.id).first()
                 oid, rp_oid, amount, order_item_id = order.id, pay.razorpay_order_id, pay.amount_paise, order.items[0].id
-                assert order.total == 60 and amount == 6000
+                assert order.total == 156 and amount == 15600
+                assert len(order.items) == 2
+                assert round(sum(item.shipping for item in order.items), 2) == round(order.shipping, 2)
             assert client.get("/payment/"+str(oid)).status_code == 200
             forged = {"order_id":oid,"razorpay_order_id":rp_oid,"razorpay_payment_id":"pay_bad","razorpay_signature":"no"}
             assert post("/payment/verify", json_data=forged).status_code == 400
@@ -2032,14 +3240,20 @@ def register_commands(app):
                 assert abs(db.session.get(CropListing,lid).quantity_kg-cod_before) < .01
             client.get("/logout")
             client.post("/login", data={"email":"farmer@test.local","password":"Farmer123","csrf_token":token()})
-            post("/order/"+str(cod_oid)+"/status", {"item_id":str(cod_item_id),"status":"accepted"})
+            post("/order/"+str(cod_oid)+"/status", {"item_id":str(cod_item_id),"status":"accepted","shipment_method":"self","vehicle_details":"Test vehicle"})
             with test_app.app_context():
                 assert abs(db.session.get(CropListing,lid).quantity_kg-(cod_before-1)) < .01
-            post("/order/"+str(cod_oid)+"/status", {"item_id":str(cod_item_id),"status":"accepted"})
+            post("/order/"+str(cod_oid)+"/status", {"item_id":str(cod_item_id),"status":"accepted","shipment_method":"self","vehicle_details":"Test vehicle"})
             with test_app.app_context():
                 assert abs(db.session.get(CropListing,lid).quantity_kg-(cod_before-1)) < .01
             for next_status in ("packed","shipped","out_for_delivery","delivered"):
                 post("/order/"+str(cod_oid)+"/status", {"item_id":str(cod_item_id),"status":next_status})
+            with test_app.app_context():
+                cod_order_item = db.session.get(OrderItem, cod_item_id)
+                payout = Payout.query.filter_by(order_item_id=cod_item_id).first()
+                expected_shipping_credit = float(money(Decimal(str(cod_order_item.shipping)) * Decimal("0.90")))
+                assert payout and payout.shipping_credit == expected_shipping_credit
+                assert round(cod_order_item.shipping - payout.shipping_credit, 2) == round(cod_order_item.shipping * 0.10, 2)
             post("/order/"+str(cod_oid)+"/cod-collected", {})
             with test_app.app_context():
                 assert Transaction.query.filter_by(order_id=cod_oid,kind="cod").count() == 1
@@ -2076,16 +3290,129 @@ def register_commands(app):
                     raise AssertionError("Insufficient data was accepted")
             assert client.get("/price-prediction?crop=Tomato&days=7").status_code == 200
             with test_app.app_context():
+                import tempfile
+                tomato = Crop.query.filter_by(name="Tomato").first()
+                market_scope = {
+                    "state": "Test State",
+                    "district": "Test District",
+                    "market": "Test Market",
+                }
+                observations = []
+                for n in range(50):
+                    observed_date = date.today() - timedelta(days=49 - n)
+                    value = 24 + n * .08 + (n % 7) * .12
+                    observations.append((observed_date, value))
+                    db.session.add(MarketPrice(
+                        crop_id=tomato.id, state=market_scope["state"],
+                        district=market_scope["district"], market=market_scope["market"],
+                        price=value, price_date=observed_date, is_verified=True,
+                        source="SELFTEST",
+                    ))
+                    db.session.add(MarketPrice(
+                        crop_id=tomato.id, state=market_scope["state"],
+                        district=market_scope["district"], market=market_scope["market"],
+                        price=value + 10, price_date=observed_date, is_verified=False,
+                        source="SAMPLE-DEMO",
+                    ))
+                duplicate_price = observations[-1][1] + 2
+                db.session.add(MarketPrice(
+                    crop_id=tomato.id, state=market_scope["state"],
+                    district=market_scope["district"], market=market_scope["market"],
+                    price=duplicate_price, price_date=observations[-1][0],
+                    is_verified=True, source="SELFTEST",
+                ))
+                db.session.commit()
+                scoped_rows, is_sample = market_price_rows(
+                    tomato.id, **market_scope
+                )
+                assert not is_sample and len(scoped_rows) == 51
+                assert all(row.is_verified for row in scoped_rows)
+                observations.extend([(observations[-1][0], duplicate_price)])
+                with tempfile.TemporaryDirectory() as model_dir:
+                    for horizon in (7, 15, 30):
+                        if horizon == 30:
+                            try:
+                                predict_price(
+                                    [(row.price_date, row.price) for row in scoped_rows],
+                                    horizon,
+                                    scope={"crop_id": tomato.id, **market_scope},
+                                    model_dir=model_dir,
+                                )
+                                raise AssertionError("30-day horizon should require at least 90 daily points")
+                            except InsufficientData:
+                                continue
+                        result = predict_price(
+                            [(row.price_date, row.price) for row in scoped_rows],
+                            horizon,
+                            scope={"crop_id": tomato.id, **market_scope},
+                            model_dir=model_dir,
+                        )
+                        assert result["points"] == 50
+                        assert result["validation_samples"] > 0
+                        assert result["baseline_mae"] >= 0 and result["rmse"] >= 0
+                        assert result["predicted_price"] is not None
+                        assert result["estimate_source"] in ("model", "baseline")
+                        if not result["beats_baseline"]:
+                            assert result["estimate_source"] == "baseline"
+                            assert result["predicted_price"] == result["forecast"][-1]
+                        if result["confidence_lower"] is not None:
+                            assert result["confidence_lower"] <= result["confidence_upper"]
+                        else:
+                            assert not result["beats_baseline"]
+                        assert len(result["forecast"]) == horizon
+                    metrics_path = os.path.join(model_dir, "metrics.json")
+                    assert os.path.isfile(metrics_path)
+                    updated_history = observations + [
+                        (observations[-1][0] + timedelta(days=1), 30.0)
+                    ]
+                    refreshed = predict_price(
+                        updated_history, 7,
+                        scope={"crop_id": tomato.id, **market_scope},
+                        model_dir=model_dir,
+                    )
+                    assert refreshed["points"] == 51
+                    assert len([
+                        name for name in os.listdir(model_dir)
+                        if name.endswith(".joblib")
+                    ]) == 1
                 onion = Crop.query.filter_by(name="Onion").first()
                 for n in range(35):
                     db.session.add(MarketPrice(crop_id=onion.id, price=22+n*.04, price_date=date.today()-timedelta(days=34-n), is_verified=False, source="SAMPLE-DEMO"))
                 db.session.commit()
             sample_response = client.get("/price-prediction?crop=Onion&days=7")
-            assert sample_response.status_code == 200 and b"SAMPLE PREDICTION (demo data)" in sample_response.data
+            assert (
+                sample_response.status_code == 200
+                and b"SAMPLE" in sample_response.data
+                and b"synthetic SAMPLE-DEMO observations" in sample_response.data
+            )
+            model_directory = os.path.join(ROOT, "ml_models")
+            model_files_before = {
+                name for name in os.listdir(model_directory)
+                if name.endswith(".joblib")
+            }
+            metrics_path = os.path.join(model_directory, "metrics.json")
+            metrics_before = None
+            if os.path.isfile(metrics_path):
+                with open(metrics_path, "rb") as metrics_file:
+                    metrics_before = metrics_file.read()
+            sample_response = client.get("/price-prediction?crop=Onion&days=15")
+            assert sample_response.status_code == 200
+            assert {
+                name for name in os.listdir(model_directory)
+                if name.endswith(".joblib")
+            } == model_files_before
+            metrics_after = None
+            if os.path.isfile(metrics_path):
+                with open(metrics_path, "rb") as metrics_file:
+                    metrics_after = metrics_file.read()
+            assert metrics_after == metrics_before
         def admin_route_check():
             client.get("/logout")
             client.post("/login", data={"email":os.getenv("ADMIN_EMAIL","admin@agriconnect.local"),"password":os.getenv("ADMIN_PASSWORD","Admin12345"),"csrf_token":token()})
             assert client.get("/admin").status_code == 200
+            post("/admin/crops", {"name": "Mung Bean"})
+            with test_app.app_context():
+                assert Crop.query.filter_by(name="Mung Bean", slug="mung-bean").first()
             assert client.get("/crop/add").status_code == 403
             assert client.get("/checkout").status_code == 403
             client.get("/logout")

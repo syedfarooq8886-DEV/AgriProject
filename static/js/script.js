@@ -13,8 +13,13 @@ document.addEventListener("DOMContentLoaded",function(){
           var result=periods[String(days)];
           if(!result||result.error){parts.push(days+" days: not enough data");return}
           var label=result.is_sample?"SAMPLE estimate":"estimate";
-          parts.push(days+" days "+label+" ₹"+result.predicted_price.toFixed(2)+"/kg (model error ₹"+result.mae.toFixed(2)+")");
+          if(result.estimate_source==="baseline"){label=result.baseline_name+" baseline estimate (model does not beat simple baseline)"}
+          parts.push(days+" days "+label+" ₹"+result.predicted_price.toFixed(2)+"/kg (model MAE ₹"+result.mae.toFixed(2)+")");
+          if(result.change>result.mae){
+            parts.push("Suggested selling period: "+days+" days (expected gain exceeds model MAE)");
+          }
         });
+
         target.textContent=parts.join(" · ")+" — forecasts are not guarantees.";
       })
       .catch(function(){target.textContent="Forecast service unavailable; no price guess is shown."});

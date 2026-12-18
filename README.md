@@ -15,7 +15,9 @@ Use `flask --app app backup-db` for an explicit SQLite backup. `flask --app app 
 
 ## Pricing and forecasts
 
-Market prices are not fabricated or hardcoded. Admin-entered verified observations are reference-price inputs. Without verified prices the interface explicitly says data is unavailable. MSP entries are guides, not enforced prices. Forecasting uses a time-ordered random forest holdout and requires at least 30 daily observations; predictions based on demo data are labelled SAMPLE. Forecasts are not guarantees.
+Market prices are not fabricated or hardcoded. Administrators can add crops and enter or import verified observations with state, district and market. Forecast requests use verified prices for the selected crop and location; synthetic `SAMPLE-DEMO` rows are used only when there are no verified rows for that scope and the result is explicitly labelled as demo data. Forecasts require at least 30 distinct price dates.
+
+The forecasting pipeline builds time-aware lag and rolling-window features, evaluates a random-forest regressor on a chronological one-step holdout, and reports MAE/RMSE alongside a naïve last-price MAE baseline and the holdout sample count. The displayed uncertainty range is an indicative horizon-scaled range from holdout residuals, not a statistically calibrated interval or a guarantee of horizon-specific accuracy. Models are cached by crop/location and refreshed when the input history changes. Run `flask --app app train-price-models` to train and save models for eligible verified crop/location histories. Model artifacts (`*.joblib`) and aggregate `metrics.json` are stored in `ml_models/`; histories without adequate data are reported as skipped.
 
 ## Razorpay test configuration
 
@@ -43,6 +45,7 @@ The project stores only the last four digits entered in the ID field; never subm
 
 - `flask --app app selftest` — local integration self-test.
 - `flask --app app seed-demo` — optional synthetic forecasting sample.
+- `flask --app app train-price-models` — train and save models from verified market-price histories.
 - `flask --app app run-subscriptions` — generate due order requests; it does not charge a payment mandate.
 - `flask --app app backup-db` — copy SQLite database to timestamped backup.
 - `flask --app app reset-db --yes` — explicit destructive reset after backup.

@@ -1,1 +1,88 @@
-{% extends "base.html" %}{% block title %}Orders{% endblock %}{% block content %}<main class="container py-4"><h1>Order tracking</h1>{% for order in orders %}<article class="card p-3 mb-3"><h2 class="h5">Order #{{ order.id }} · {{ order.status }} · {{ order.payment_method }} · ₹{{ '%.2f'|format(order.total) }}</h2><p>Delivery slot: {{ order.delivery_date or 'TBD' }} {{ order.delivery_slot or '' }}</p>{% for item in order.items %}<p>{{ item.listing.crop.name }} · {{ item.quantity }} kg · farmer {{ item.farmer.name }} · {{ item.status }} · payout {{ item.payout_status }}</p>{% endfor %}<a href="{{ url_for('invoice',order_id=order.id) }}">Invoice</a></article>{% else %}<p>No orders found.</p>{% endfor %}</main>{% endblock %}
+{% extends "base.html" %}
+{% block title %}Orders{% endblock %}
+{% block content %}
+<main class="orders-page container py-4">
+  <header class="orders-header mb-4">
+    <span class="orders-kicker"><i class="bi bi-box-seam"></i> Your marketplace activity</span>
+    <h1>Order tracking</h1>
+    <p class="mb-0">Follow order progress, delivery and payout details in one place.</p>
+  </header>
+  <div class="orders-list">
+    {% for order in orders %}
+      <article class="order-card mb-3">
+        <div class="order-card-heading">
+          <div>
+            <span class="order-number">Order #{{ order.id }}</span>
+            <span class="order-status status-{{ order.status|lower|replace('_','-') }}">{{ order.status|replace('_',' ')|title }}</span>
+            {% if current_user.role == 'admin' %}
+              <span class="order-buyer">Buyer: {{ order.buyer.name }} · {{ order.buyer.email }}</span>
+            {% endif %}
+          </div>
+          <strong class="order-total">₹{{ '%.2f'|format(order.total) }}</strong>
+        </div>
+        <p class="order-delivery"><i class="bi bi-calendar3"></i> Delivery: {{ order.delivery_date or 'TBD' }} {{ order.delivery_slot or '' }} <span class="payment-method">{{ order.payment_method|title }}</span></p>
+        <div class="order-items">
+          {% for item in order.items %}
+            <div class="order-item">
+              <span class="crop-mark"><i class="bi bi-flower1"></i></span>
+              <div class="order-item-info">
+                <strong>{{ item.listing.crop.name }}</strong>
+                <small>{{ item.quantity }} kg · Farmer: {{ item.farmer.name }}</small>
+              </div>
+              <div class="order-item-state">
+                <span>{{ item.status|replace('_',' ')|title }}</span>
+                <small>Payout: {{ item.payout_status|replace('_',' ')|title }}</small>
+              </div>
+            </div>
+            {% set shipment = shipments.get(item.id) %}
+            <div class="shipment-tracking">
+              <strong><i class="bi bi-truck"></i> Shipment tracking</strong>
+              <span>Status: {{ (shipment.status if shipment else item.shipment_status)|replace('_',' ')|title }}</span>
+              <span>Method: {{ (shipment.method if shipment else item.shipment_method)|replace('_',' ')|title }}</span>
+              {% if shipment and shipment.partner %}<span>Carrier: {{ shipment.partner.name }}</span>{% endif %}
+              {% if shipment and shipment.tracking_reference %}<span>Tracking reference: <b>{{ shipment.tracking_reference }}</b></span>{% else %}<span>Tracking reference not assigned</span>{% endif %}
+              {% if shipment and shipment.vehicle_details %}<span>Self-shipment details: {{ shipment.vehicle_details }}</span>{% endif %}
+              {% if current_user.role == 'admin' %}
+                {% if item.status in ('pending', 'paid') %}
+                  <p class="shipment-permission-note"><i class="bi bi-hourglass-split"></i> Waiting for the farmer to accept the order and choose a shipment method.</p>
+                {% elif item.shipment_method == 'self' %}
+                  <p class="shipment-permission-note"><i class="bi bi-eye"></i> Farmer selected self-shipment. You can view progress, but only the farmer can update it.</p>
+                {% elif item.status != 'rejected' %}
+                <form method="post" action="{{ url_for('shipment_manage', item_id=item.id) }}" class="shipment-admin-form">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <label class="form-label">Carrier</label>
+                  <select name="partner_id" class="form-select">
+                    <option value="">No carrier assigned</option>
+                    {% for partner in shipping_partners %}
+                      <option value="{{ partner.id }}" {% if shipment and shipment.partner_id == partner.id %}selected{% endif %}>{{ partner.name }}</option>
+                    {% endfor %}
+                  </select>
+                  <label class="form-label">Tracking reference</label>
+                  <input class="form-control" name="tracking_reference" maxlength="160" value="{{ shipment.tracking_reference if shipment else '' }}" placeholder="Enter carrier tracking reference">
+                  <label class="form-label">Shipment status</label>
+                  <select name="status" class="form-select">
+                    {% for status in ('ready_for_pickup','picked_up','in_transit','out_for_delivery','delivered','failed') %}
+                      <option value="{{ status }}" {% if (shipment and shipment.status == status) or (not shipment and item.shipment_status == status) %}selected{% endif %}>{{ status|replace('_',' ')|title }}</option>
+                    {% endfor %}
+                  </select>
+                  <button class="btn btn-sm btn-outline-success mt-2">Save tracking</button>
+                </form>
+                {% else %}
+                  <p class="shipment-permission-note">Shipment management is unavailable for rejected orders.</p>
+                {% endif %}
+              {% endif %}
+            </div>
+          {% endfor %}
+        </div>
+        <a class="order-invoice-link" href="{{ url_for('invoice',order_id=order.id) }}"><i class="bi bi-receipt"></i> View invoice</a>
+      </article>
+    {% else %}
+      <div class="orders-empty">
+        <i class="bi bi-inbox"></i>
+        <h2>No orders yet</h2>
+        <p>Your orders will appear here once you place or receive one.</p>
+      </div>
+    {% endfor %}
+  </div>
+</main>
+{% endblock %}

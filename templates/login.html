@@ -1,1 +1,25 @@
-{% extends "base.html" %}{% block title %}Sign in{% endblock %}{% block content %}<main class="container py-5" style="max-width:560px"><h1>Welcome back</h1><p>Sign in to manage listings, orders and messages.</p><form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><label class="form-label">Email</label><input class="form-control mb-3" type="email" name="email" required autocomplete="email"><label class="form-label">Password</label><input class="form-control mb-3" type="password" name="password" required autocomplete="current-password"><button class="btn btn-success btn-lg w-100">Sign in</button></form><p class="mt-3">New here? <a href="{{ url_for('register') }}">Create an account</a></p></main>{% endblock %}
+{% extends "base.html" %}
+{% block title %}{{ role|title }} sign in{% endblock %}
+{% block content %}
+<main class="auth-page theme-{{ role }} container py-5" style="max-width:620px">
+  <div class="role-switcher mb-3 text-center">
+    <a class="btn btn-sm {% if role=='admin' %}btn-dark{% else %}btn-outline-dark{% endif %}" href="{{ url_for('login_role', role='admin') }}">Admin</a>
+    <a class="btn btn-sm {% if role=='farmer' %}btn-success{% else %}btn-outline-success{% endif %}" href="{{ url_for('login_role', role='farmer') }}">Farmer</a>
+    <a class="btn btn-sm {% if role=='buyer' %}btn-warning{% else %}btn-outline-warning{% endif %}" href="{{ url_for('login_role', role='buyer') }}">Buyer</a>
+  </div>
+  <article class="card auth-card p-4">
+    <h1>{% if role=='admin' %}<i class="bi bi-shield-lock"></i> Admin sign in{% elif role=='farmer' %}<i class="bi bi-tree"></i> Farmer sign in{% else %}<i class="bi bi-basket"></i> Buyer sign in{% endif %}</h1>
+    <p>{% if role=='admin' %}Authorized platform administration only.{% elif role=='farmer' %}Manage verified listings and crop shipments.{% else %}Find fresh crops and manage purchases.{% endif %}</p>
+    <form method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label class="form-label">Email</label><input class="form-control mb-3" type="email" name="email" required autocomplete="email">
+      <label class="form-label">Password</label><input class="form-control mb-3" type="password" name="password" required autocomplete="current-password">
+      <button type="submit" class="btn btn-role btn-lg w-100">
+        <i class="bi bi-box-arrow-in-right"></i>
+        Sign in to {{ role|title }}
+      </button>
+    </form>
+    {% if role!='admin' %}<p class="mt-3">{% if role=='farmer' %}<a href="{{ url_for('register_role', role='farmer') }}">Register as a farmer</a>{% else %}<a href="{{ url_for('register_role', role='buyer') }}">Create a buyer account</a>{% endif %}</p>{% endif %}
+  </article>
+</main>
+{% endblock %}

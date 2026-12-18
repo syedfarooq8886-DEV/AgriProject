@@ -1,1 +1,85 @@
-{% extends "base.html" %}{% block title %}Price management{% endblock %}{% block content %}<main class="container py-4"><h1>Verified market prices</h1><p>Only market entries entered or imported by an administrator can inform public verified references. No hardcoded live prices.</p><form method="post" class="row g-2 mb-4"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><div class="col-md-2"><select class="form-select" name="crop_id">{% for c in crops %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select></div><div class="col-md-2"><input name="state" class="form-control" placeholder="State"></div><div class="col-md-2"><input name="district" class="form-control" placeholder="District"></div><div class="col-md-2"><input name="market" class="form-control" placeholder="Market"></div><div class="col-md-2"><input name="price" type="number" step=".01" class="form-control" placeholder="₹/kg" required></div><div class="col-md-2"><input name="price_date" type="date" class="form-control" value="{{ today.isoformat() }}" required></div><div class="col-12"><input name="source" class="form-control" placeholder="Source / notification"></div><button class="btn btn-success">Add verified price</button></form><section class="card p-3 mb-4"><h2 class="h5">Import verified CSV</h2><p>Headers: crop,state,district,market,date,price. Review the data source before importing.</p><form method="post" enctype="multipart/form-data" action="{{ url_for('price_import') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input name="csv_file" type="file" accept=".csv" class="form-control mb-2" required><button class="btn btn-outline-success">Import CSV</button></form></section><section class="card p-3 mb-4"><h2 class="h5">Fair range rule</h2><form method="post" action="{{ url_for('price_rule_add') }}" class="row g-2"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><select name="crop_id" class="form-select col">{% for c in crops %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select><input name="market" class="form-control" placeholder="Optional market"><select name="grade" class="form-select"><option value="">All grades</option><option>A</option><option>B</option><option>C</option></select><input name="min_pct" type="number" step=".1" class="form-control" placeholder="Minimum %"><input name="max_pct" type="number" step=".1" class="form-control" placeholder="Maximum %"><button class="btn btn-success">Save guide rule</button></form><p class="small mt-2">Rules guide and warn. They do not force farmer prices.</p></section><form method="post" action="{{ url_for('clear_sample_prices') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-danger">Clear SAMPLE-DEMO rows</button></form><h2 class="mt-4">Price history</h2>{% for p in prices %}<div class="card p-3 mb-2">{{ p.crop.name }} · {{ p.price_date }} · ₹{{ p.price }}/kg · {{ p.market or p.district or p.state or 'All regions' }} · {{ 'VERIFIED' if p.is_verified else 'SAMPLE — excluded from fair pricing' }} · {{ p.source }}</div>{% endfor %}</main>{% endblock %}
+{% extends "base.html" %}
+{% block title %}Price management{% endblock %}
+{% block content %}
+<main class="container py-4">
+  <h1>Verified market prices</h1>
+  <p>Only market entries entered or imported by an administrator can inform public verified references. No hardcoded live prices.</p>
+
+  <section class="card p-3 mb-4">
+    <h2 class="h5">Add crop to catalog</h2>
+    <form method="post" action="{{ url_for('crop_management_add') }}" class="row g-2">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="col-md-8"><input name="name" class="form-control" maxlength="100" placeholder="Crop name" required></div>
+      <div class="col-md-4"><button class="btn btn-outline-success">Add crop</button></div>
+    </form>
+  </section>
+
+  <form method="post" class="row g-2 mb-4">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="col-md-2"><select class="form-select" name="crop_id">{% for c in crops %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select></div>
+    <div class="col-md-2"><input name="state" class="form-control" placeholder="State"></div>
+    <div class="col-md-2"><input name="district" class="form-control" placeholder="District"></div>
+    <div class="col-md-2"><input name="market" class="form-control" placeholder="Market"></div>
+    <div class="col-md-2"><input name="price" type="number" step=".01" class="form-control" placeholder="₹/kg" required></div>
+    <div class="col-md-2"><input name="price_date" type="date" class="form-control" value="{{ today.isoformat() }}" required></div>
+    <div class="col-12"><input name="source" class="form-control" placeholder="Source / notification"></div>
+    <button class="btn btn-success">Add verified price</button>
+  </form>
+
+  <section class="card p-3 mb-4">
+    <h2 class="h5">Import CSV price data</h2>
+    <p>Aliases accepted: Crop/Commodity, Arrival_Date/Date, Modal Price/Price, Arrivals, plus state, district, market, min/max, variety and grade.</p>
+    <form method="post" enctype="multipart/form-data" action="{{ url_for('price_import') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input name="csv_file" type="file" accept=".csv" class="form-control mb-2" required>
+      <div class="row g-2 mb-2">
+        <div class="col-md-4"><select name="unit" class="form-select"><option value="per_kg">Prices are ₹/kg</option><option value="per_quintal">Prices are ₹/quintal</option></select></div>
+        <div class="col-md-8"><label class="form-check-label"><input class="form-check-input me-1" type="checkbox" name="create_missing" value="yes" checked> Create missing crops</label></div>
+      </div>
+      <button class="btn btn-outline-success">Import CSV</button>
+    </form>
+  </section>
+
+  {% if import_report %}
+  <section class="card p-3 mb-4">
+    <h2 class="h5">Last import report</h2>
+    <p>Rows read: {{ import_report.rows_read }} · Inserted: {{ import_report.inserted }} · Duplicates skipped: {{ import_report.duplicates_skipped }} · Rejected: {{ import_report.rejected|length }} · Outliers flagged: {{ import_report.outliers|length }}</p>
+    {% if import_report.date_range %}<p>Date range: {{ import_report.date_range[0] }} to {{ import_report.date_range[1] }}</p>{% endif %}
+    <p>Crops found: {{ import_report.crops_found|join(', ') or 'None' }}</p>
+    {% if import_report.rejected %}<details><summary>Rejected rows</summary><ul>{% for item in import_report.rejected %}<li>Row {{ item.row }} · {{ item.crop or 'Unknown crop' }} · {{ item.reasons }}</li>{% endfor %}</ul></details>{% endif %}
+    {% if import_report.outliers %}<details><summary>Outliers flagged</summary><ul>{% for item in import_report.outliers %}<li>Row {{ item.row }} · {{ item.crop }} · ₹{{ item.price }}/kg</li>{% endfor %}</ul></details>{% endif %}
+  </section>
+  {% endif %}
+
+  <section class="card p-3 mb-4">
+    <h2 class="h5">Data coverage</h2>
+    {% for item in coverage %}
+      <div>{{ item.crop.name }} · {{ item.first }} to {{ item.last }} · {{ item.days }} distinct day(s)</div>
+    {% else %}<p>No imported or verified price data yet.</p>{% endfor %}
+  </section>
+
+  <section class="card p-3 mb-4">
+    <h2 class="h5">Fair range rule</h2>
+    <form method="post" action="{{ url_for('price_rule_add') }}" class="row g-2">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <select name="crop_id" class="form-select col">{% for c in crops %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select>
+      <input name="market" class="form-control" placeholder="Optional market">
+      <select name="grade" class="form-select"><option value="">All grades</option><option>A</option><option>B</option><option>C</option></select>
+      <input name="min_pct" type="number" step=".1" class="form-control" placeholder="Minimum %">
+      <input name="max_pct" type="number" step=".1" class="form-control" placeholder="Maximum %">
+      <button class="btn btn-success">Save guide rule</button>
+    </form>
+    <p class="small mt-2">Rules guide and warn. They do not force farmer prices.</p>
+  </section>
+
+  <form method="post" action="{{ url_for('clear_sample_prices') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="btn btn-outline-danger">Clear SAMPLE-DEMO rows</button>
+  </form>
+
+  <h2 class="mt-4">Price history</h2>
+  {% for p in prices %}
+    <div class="card p-3 mb-2">{{ p.crop.name }} · {{ p.price_date }} · ₹{{ p.price }}/kg · {{ p.market or p.district or p.state or 'All regions' }} · {{ 'VERIFIED' if p.is_verified else 'SAMPLE — excluded from fair pricing' }} · {{ p.source }}</div>
+  {% endfor %}
+</main>
+{% endblock %}

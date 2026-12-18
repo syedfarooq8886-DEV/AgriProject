@@ -1,1 +1,217 @@
-{% extends "base.html" %}{% block title %}Price outlook{% endblock %}{% block content %}<main class="container py-4"><h1>Crop price outlook</h1><p class="lead">Forecasts are estimates, never guarantees. Only actual verified market price data can inform fair-price guidance.</p><form method="get" class="row g-2 mb-4"><div class="col-md-5"><select name="crop" class="form-select">{% for c in crops %}<option {% if c.name==selected %}selected{% endif %}>{{ c.name }}</option>{% endfor %}</select></div><div class="col-md-3"><select name="days" class="form-select"><option value="7">7 days</option><option value="15">15 days</option><option value="30">30 days</option></select></div><button class="btn btn-success col-md-2">Estimate</button></form><div class="row"><div class="col-md-4"><img loading="lazy" class="crop-img w-100 rounded" src="{{ url_for('static',filename='images/crop_'+selected|lower+'.svg') }}" data-fallback="{{ url_for('static',filename='images/crop_default.svg') }}" alt="{{ selected }}"></div><div class="col-md-8">{% if error %}<div class="alert alert-info">{{ error }}</div>{% endif %}{% if prediction %}{% if prediction.is_sample %}<span class="badge badge-sample">SAMPLE</span>{% endif %}<h2>Estimate: ₹{{ '%.2f'|format(prediction.predicted_price) }}/kg</h2><p>Current observed price ₹{{ '%.2f'|format(prediction.current_price) }}. Price may {{ 'rise' if prediction.change>=0 else 'fall' }} about {{ '%.1f'|format(prediction.change_pct|abs) }}% in {{ prediction.days }} days. {% if prediction.change>=0 %}Consider waiting, while watching the market.{% else %}Consider selling now if the offer suits you.{% endif %}</p><p>Model error (holdout MAE): ₹{{ '%.2f'|format(prediction.mae) }}/kg · {{ prediction.points }} data points · {% if prediction.is_sample %}SAMPLE PREDICTION (demo data){% else %}model estimate{% endif %}</p><canvas id="prediction-chart" height="100" aria-label="Historical and forecast price chart"></canvas>{% endif %}<div class="alert alert-secondary">If fewer than 30 daily points are available, this page reports insufficient data instead of guessing.</div></div></div></main>{% endblock %}{% block scripts %}{% if prediction %}<script>document.addEventListener("DOMContentLoaded",function(){var c=document.getElementById("prediction-chart");if(c&&window.Chart){var history={{ prediction.history|tojson }},future={{ prediction.forecast|tojson }},labels=history.map(function(_,i){return "Day "+(i+1)}),next=future.map(function(_,i){return "Forecast +"+(i+1)});new Chart(c,{type:"line",data:{labels:labels.concat(next),datasets:[{label:"Observed ₹/kg",data:history.concat(Array(future.length).fill(null)),borderColor:"#39834b",tension:.2},{label:"Forecast estimate ₹/kg",data:Array(history.length-1).fill(null).concat([history[history.length-1]]).concat(future),borderColor:"#e6a826",borderDash:[6,4],tension:.2}]},options:{responsive:true,plugins:{legend:{display:true}}}})}});</script>{% endif %}{% endblock %}
+{% extends "base.html" %}
+{% block title %}Price outlook{% endblock %}
+{% block content %}
+<main class="price-outlook-page container py-4">
+  <section class="outlook-header mb-4">
+    <div>
+      <span class="outlook-kicker"><i class="bi bi-graph-up-arrow"></i> Agri market intelligence</span>
+      <h1>Crop price outlook</h1>
+      <p class="lead mb-0">Market forecasts are estimates, never guarantees. Verified market observations are used whenever available.</p>
+    </div>
+  </section>
+  <form method="get" class="outlook-filter row g-2 mb-4 p-3">
+    <div class="col-md-3">
+      <label class="form-label" for="crop">Crop</label>
+      <select id="crop" name="crop" class="form-select" required>
+        {% for c in crops %}<option value="{{ c.name }}" {% if c.name==selected %}selected{% endif %}>{{ c.name }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="col-md-2">
+      <label class="form-label" for="days">Forecast horizon</label>
+      <select id="days" name="days" class="form-select">
+        {% for horizon in (7, 15, 30) %}<option value="{{ horizon }}" {% if selected_days==horizon %}selected{% endif %}>{{ horizon }} days</option>{% endfor %}
+      </select>
+    </div>
+    <div class="col-md-2"><label class="form-label" for="state">State</label><input id="state" name="state" class="form-control" value="{{ location.state or '' }}"></div>
+    <div class="col-md-2"><label class="form-label" for="district">District</label><input id="district" name="district" class="form-control" value="{{ location.district or '' }}"></div>
+    <div class="col-md-2"><label class="form-label" for="market">Market</label><input id="market" name="market" class="form-control" value="{{ location.market or '' }}"></div>
+    <div class="col-md-1 align-self-end"><button class="btn btn-outlook">Estimate</button></div>
+  </form>
+
+  <div class="row">
+    <div class="col-md-4">
+      <div class="outlook-crop-card">
+      <img id="outlook-crop-main-image" loading="lazy" class="crop-img w-100 rounded"
+           src="{{ crop_image_url(crop_listings[0]) if crop_listings else (crop_image_url(selected_crop) if selected_crop else url_for('static',filename='images/crop_default.svg')) }}"
+           data-fallback="{{ url_for('static',filename='images/crop_default.svg') }}"
+           alt="{{ selected }}">
+      {% if crop_listings %}
+        <div class="outlook-image-caption">
+          <span><i class="bi bi-camera"></i> Farmer-uploaded image</span>
+          <small id="outlook-image-label">View uploaded crop image</small>
+        </div>
+      {% else %}
+        <div class="outlook-image-caption">
+          <span><i class="bi bi-image"></i> Crop illustration</span>
+          <small>No farmer-uploaded image available</small>
+        </div>
+      {% endif %}
+      {% if crop_listings|length > 1 %}
+        <div class="outlook-image-gallery" aria-label="Farmer uploaded crop images">
+          {% for listing in crop_listings %}
+            <button type="button" class="outlook-image-thumb {% if loop.first %}active{% endif %}"
+                    data-image="{{ crop_image_url(listing) }}"
+                    data-label="View uploaded crop image"
+                    aria-label="View uploaded crop image">
+              <img loading="lazy" src="{{ crop_image_url(listing) }}" data-fallback="{{ url_for('static',filename='images/crop_default.svg') }}" alt="{{ selected }} uploaded crop image">
+            </button>
+          {% endfor %}
+        </div>
+      {% endif %}
+      </div>
+    </div>
+    <div class="col-md-8 outlook-results">
+      {% if selected_is_sample %}<span class="badge badge-sample">SAMPLE PREDICTION (demo data)</span>{% endif %}
+      {% if selected_is_sample %}<div class="alert alert-warning">This forecast uses synthetic SAMPLE-DEMO observations. It is not market evidence and must not be used for buying or selling decisions.</div>{% endif %}
+      {% if error %}<div class="alert alert-info">{{ error }}</div>{% endif %}
+      {% if prediction %}
+        {% if prediction.is_sample %}<span class="badge badge-sample">SAMPLE PREDICTION (demo data)</span>{% else %}<span class="badge bg-success">Imported data</span>{% endif %}
+        <div class="alert alert-info">{{ prediction.coverage_banner }}</div>
+        {% if prediction.estimate_source == 'baseline' %}
+        <h2>Simple {{ prediction.baseline_name }} estimate in {{ prediction.days }} days: ₹{{ '%.2f'|format(prediction.predicted_price) }}/kg</h2>
+        {% elif prediction.predicted_price is not none %}
+        <h2>Expected price in {{ prediction.days }} days: ₹{{ '%.2f'|format(prediction.predicted_price) }}/kg</h2>
+        {% else %}
+        <h2>{{ prediction.trend }}</h2>
+        {% endif %}
+        <p>
+          Current observed price: ₹{{ '%.2f'|format(prediction.current_price) }}/kg.
+          {% if prediction.estimate_source == 'baseline' %}
+          The model did not beat the simple baseline. This price uses the {{ prediction.baseline_name }} baseline instead.
+          Indicative change: {{ prediction.trend }} by {{ '%.1f'|format(prediction.change_pct|abs) }}%
+          (₹{{ '%.2f'|format(prediction.change|abs) }}/kg) over {{ prediction.days }} days.
+          {% elif prediction.predicted_price is not none %}
+          Expected to {{ prediction.trend }} by {{ '%.1f'|format(prediction.change_pct|abs) }}%
+          (₹{{ '%.2f'|format(prediction.change|abs) }}/kg) over {{ prediction.days }} days.
+          {% else %}
+          The model did not beat the simple baseline, so no forecast number is shown.
+          {% endif %}
+          {% if location.state or location.district or location.market %}
+            Location: {{ location.market or '' }}{% if location.district %}{{ ', ' if location.market else '' }}{{ location.district }}{% endif %}{% if location.state %}{{ ', ' if location.market or location.district else '' }}{{ location.state }}{% endif %}.
+          {% else %}Location: all reported regions combined.{% endif %}
+        </p>
+        {% if prediction.confidence_lower is not none %}
+        <p>
+          Confidence: {{ prediction.confidence_label }}.
+          Indicative uncertainty range: ₹{{ '%.2f'|format(prediction.confidence_lower) }}–₹{{ '%.2f'|format(prediction.confidence_upper) }}/kg
+          (90% range; not statistically calibrated).
+        </p>
+        {% else %}
+        <p>Confidence: {{ prediction.confidence_label }}. No model confidence range is available for this baseline estimate.</p>
+        {% endif %}
+        <p>
+          Chronological one-step holdout MAE: ₹{{ '%.2f'|format(prediction.mae) }}/kg;
+          RMSE: ₹{{ '%.2f'|format(prediction.rmse) }}/kg;
+          MAPE: {{ '%.2f'|format(prediction.mape) }}%;
+          directional accuracy: {{ '%.1f'|format(prediction.directional_accuracy) }}%;
+          {{ prediction.baseline_name }} MAE: ₹{{ '%.2f'|format(prediction.baseline_mae) }}/kg.
+          Evaluated on {{ prediction.validation_samples }} holdout sample(s) from {{ prediction.points }} distinct price dates.
+        </p>
+        <p>
+          {% if prediction.beats_baseline %}
+            The model outperformed the naïve baseline on this holdout.
+          {% else %}
+            The model did not outperform the naïve baseline on this holdout; use extra caution.
+          {% endif %}
+        </p>
+        {% if prediction.is_sample %}
+          <div class="alert alert-warning">This forecast uses synthetic SAMPLE-DEMO observations. It is not market evidence and must not be used for buying or selling decisions.</div>
+        {% endif %}
+        <p class="small text-muted">{{ prediction.confidence_range_method }}</p>
+        <div class="outlook-charts">
+          <section class="chart-card">
+            <h2 class="h5"><i class="bi bi-bar-chart-line"></i> Current vs forecast</h2>
+            <canvas id="prediction-bar-chart" height="110" aria-label="Bar chart comparing current and forecast crop prices"></canvas>
+          </section>
+          <section class="chart-card">
+            <h2 class="h5"><i class="bi bi-activity"></i> Historical and forecast trend</h2>
+            <canvas id="prediction-chart" height="110" aria-label="Historical and forecast price chart"></canvas>
+          </section>
+        </div>
+      {% endif %}
+      <div class="alert alert-secondary mt-3">
+        Forecasts require at least 30 distinct observation dates. Holdout metrics describe one-step validation, not guaranteed accuracy at the selected horizon.
+      </div>
+    </div>
+  </div>
+</main>
+{% endblock %}
+{% block scripts %}
+{% if prediction %}
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+  var mainImage = document.getElementById("outlook-crop-main-image");
+  var imageLabel = document.getElementById("outlook-image-label");
+  document.querySelectorAll(".outlook-image-thumb").forEach(function (thumb) {
+    thumb.addEventListener("click", function () {
+      if (mainImage) {
+        mainImage.src = thumb.dataset.image;
+        mainImage.dataset.failed = "";
+      }
+      if (imageLabel) imageLabel.textContent = thumb.dataset.label;
+      document.querySelectorAll(".outlook-image-thumb").forEach(function (item) {
+        item.classList.remove("active");
+      });
+      thumb.classList.add("active");
+    });
+  });
+  var barCanvas = document.getElementById("prediction-bar-chart");
+  if (barCanvas && window.Chart) {
+    var currentPrice = {{ prediction.current_price|tojson }};
+    var predictedPrice = {{ prediction.predicted_price|tojson }};
+    var barValue = predictedPrice === null ? currentPrice : predictedPrice;
+    new Chart(barCanvas, {
+      type: "bar",
+      data: {
+        labels: ["Current", "Forecast ({{ prediction.days }} days)"],
+        datasets: [{
+          label: "Price ₹/kg",
+          data: [currentPrice, barValue],
+          backgroundColor: ["#16877d", "#e58c32"],
+          borderColor: ["#0d665f", "#b96b1d"],
+          borderWidth: 2,
+          borderRadius: 8,
+          maxBarThickness: 92
+        }]
+      },
+      options: {
+        responsive: true,
+        plugins: { legend: { display: false } },
+        scales: {
+          y: { beginAtZero: false, ticks: { callback: function(value) { return "₹" + value; } } }
+        }
+      }
+    });
+  }
+  var canvas = document.getElementById("prediction-chart");
+  if (!canvas || !window.Chart) return;
+  var history = {{ prediction.history|tojson }};
+  var historyDates = {{ prediction.history_dates|tojson }};
+  var future = {{ prediction.forecast|tojson }};
+  var futureDates = {{ prediction.forecast_dates|tojson }};
+  new Chart(canvas, {
+    type: "line",
+    data: {
+      labels: historyDates.concat(futureDates),
+      datasets: [
+        {
+          label: "Observed ₹/kg",
+          data: history.concat(Array(future.length).fill(null)),
+          borderColor: "#39834b",
+          tension: 0.2
+        },
+        {
+          label: "Forecast ₹/kg",
+          data: Array(history.length - 1).fill(null).concat([history[history.length - 1]]).concat(future),
+          borderColor: "#e6a826",
+          borderDash: [6, 4],
+          tension: 0.2
+        }
+      ]
+    },
+    options: { responsive: true, plugins: { legend: { display: true } } }
+  });
+});
+</script>
+{% endif %}
+{% endblock %}
