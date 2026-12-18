@@ -1,0 +1,299 @@
+{
+  "model_version": 2,
+  "models": {
+    "0755443cbb56a6d2850c": {
+      "baseline_mae": 0.546969696969698,
+      "baseline_name": "Last price",
+      "beats_baseline": false,
+      "directional_accuracy": 43.75,
+      "fingerprint": "43d433ee01ddaf752fc4a159264895c21a3da1c6691b510f55a4a4e6e22ebba8",
+      "first_observation": "2026-10-17",
+      "last_observation": "2026-12-15",
+      "mae": 0.6773651527176457,
+      "mape": 1.4637456459051141,
+      "observations": 60,
+      "rmse": 0.8200694526289177,
+      "scope": {
+        "crop_id": "12",
+        "scope": "all-markets"
+      },
+      "trained_at": "2026-12-16T13:18:15.216000+00:00",
+      "training_samples": 13,
+      "validation_method": "TimeSeriesSplit with 3 splits (chronological, no shuffle)",
+      "validation_samples": 33
+    },
+    "0991d6da657ec7ae6466": {
+      "baseline_mae": 0.36151515151515173,
+      "baseline_name": "Last price",
+      "beats_baseline": false,
+      "directional_accuracy": 71.875,
+      "fingerprint": "6e331203c00fb0a0f5e303087e34ab09a0353abb43da1cd89124cb6cf69a19a2",
+      "first_observation": "2026-10-17",
+      "last_observation": "2026-12-15",
+      "mae": 0.520866167929297,
+      "mape": 1.644545678378321,
+      "observations": 60,
+      "rmse": 0.6624541797260101,
+      "scope": {
+        "crop_id": "13",
+        "scope": "all-markets"
+      },
+      "trained_at": "2026-12-16T13:18:15.946102+00:00",
+      "training_samples": 13,
+      "validation_method": "TimeSeriesSplit with 3 splits (chronological, no shuffle)",
+      "validation_samples": 33
+    },
+    "349ff322ad14ada9cea0": {
+      "baseline_mae": 0.28409090909090845,
+      "baseline_name": "Last price",
+      "beats_baseline": true,
+      "directional_accuracy": 65.625,
+      "fingerprint": "c5e3f51e2558b698901fd0b72a6ddb80dc7c91018d81952e2dcbb91cbbd6d1a9",
+      "first_observation": "2026-10-17",
+      "last_observation": "2026-12-15",
+      "mae": 0.23772603805916634,
+      "mape": 0.5787142873772674,
+      "observations": 60,
+      "rmse": 0.30322923315449885,
+      "scope": {
+        "crop_id": "6",
+        "scope": "all-markets"
+      },
+      "trained_at": "2026-12-16T13:18:11.017924+00:00",
+      "training_samples": 13,
+      "validation_method": "TimeSeriesSplit with 3 splits (chronological, no shuffle)",
+      "validation_samples": 33
+    },
+    "4e8b081b9ae5b8abf6a6": {
+      "baseline_mae": 0.4199999999999993,
+      "baseline_name": "Last price",
+      "beats_baseline": false,
+      "directional_accuracy": 65.625,
+      "fingerprint": "289ad3706abaf10ef9390d4cb65b29f53e9903a35b2139e6c820c1b7cc9b1dd8",
+      "first_observation": "2026-10-17",
+      "last_observation": "2026-12-15",
+      "mae": 0.43183439213564434,
+      "mape": 1.043637150043577,
+      "observations": 60,
+      "rmse": 0.522584915219929,
+      "scope": {
+        "crop_id": "5",
+        "scope": "all-markets"
+      },
+      "trained_at": "2026-12-16T13:18:10.302940+00:00",
+      "training_samples": 13,
+      "validation_method": "TimeSeriesSplit with 3 splits (chronological, no shuffle)",
+      "validation_samples": 33
+    },
+    "61e25bc1748e3b3d0afb": {
+      "baseline_mae": 0.49318181818181783,
+      "baseline_name": "Last price",
+      "beats_baseline": false,
+      "directional_accuracy": 71.875,
+      "fingerprint": "76d2d900c30579dc8210298fdba890b9a28eeb948e4ee1e928f4c84da6325686",
+      "first_observation": "2026-10-17",
+      "last_observation": "2026-12-15",
+      "mae": 0.5861721545815262,
+      "mape": 2.821442777470586,
+      "observations": 60,
+      "rmse": 0.7059974626584369,
+      "scope": {
+        "crop_id": "1",
+        "scope": "all-markets"
+      },
+      "trained_at": "2026-12-16T13:18:07.602964+00:00",
+      "training_samples": 13,
+      "validation_method": "TimeSeriesSplit with 3 splits (chronological, no shuffle)",
+      "validation_samples": 33
+    },
+    "62f2c074f9af4a423c7f": {
+      "baseline_mae": 0.4600000000000002,
+      "baseline_name": "Last price",
+      "beats_baseline": false,
+      "directional_accuracy": 59.375,
+      "fingerprint": "2b46bf5b79ba4833d19f1c3870e2d6664aa80bfeb96853f71c4a070dce46a822",
+      "first_observation": "2026-10-17",
+      "last_observation": "2026-12-15",
+      "mae": 0.8162994865319813,
+      "mape": 2.065457499695702,
+      "observations": 60,
+      "rmse": 0.9853123686503377,
+      "scope": {
+        "crop_id": "7",
+        "scope": "all-markets"
+      },
+      "trained_at": "2026-12-16T13:18:11.686510+00:00",
+      "training_samples": 13,
+      "validation_method": "TimeSeriesSplit with 3 splits (chronological, no shuffle)",
+      "validation_samples": 33
+    },
+    "6b16b22e2a43342a8d2e": {
+      "baseline_mae": 0.4175757575757578,
+      "baseline_name": "Last price",
+      "beats_baseline": false,
+      "directional_accuracy": 78.125,
+      "fingerprint": "19e5855473d40f83d884ecb993972bc3b09f78a935d1c723c51b8dc695678cbe",
+      "first_observation": "2026-10-17",
+      "last_observation": "2026-12-15",
+      "mae": 0.5726463083213152,
+      "mape": 1.3787226131302184,
+      "observations": 60,
+      "rmse": 0.7251537347156639,
+      "scope": {
+        "crop_id": "14",
+        "scope": "all-markets"
+      },
+      "trained_at": "2026-12-16T13:18:16.653770+00:00",
+      "training_samples": 13,
+      "validation_method": "TimeSeriesSplit with 3 splits (chronological, no shuffle)",
+      "validation_samples": 33
+    },
+    "6f655cafe0d2f8f75145": {
+      "baseline_mae": 0.494090909090908,
+      "baseline_name": "Last price",
+      "beats_baseline": false,
+      "directional_accuracy": 62.5,
+      "fingerprint": "2ff8883dc75609f48ae71a586c41c9845142309cf5724197c1edace2090d8f74",
+      "first_observation": "2026-10-17",
+      "last_observation": "2026-12-15",
+      "mae": 0.787805014430016,
+      "mape": 1.5240772252323747,
+      "observations": 60,
+      "rmse": 0.9759950297228867,
+      "scope": {
+        "crop_id": "8",
+        "scope": "all-markets"
+      },
+      "trained_at": "2026-12-16T13:18:12.373271+00:00",
+      "training_samples": 13,
+      "validation_method": "TimeSeriesSplit with 3 splits (chronological, no shuffle)",
+      "validation_samples": 33
+    },
+    "77d977bb5841cd3a550c": {
+      "baseline_mae": 0.5266666666666661,
+      "baseline_name": "Last price",
+      "beats_baseline": true,
+      "directional_accuracy": 78.125,
+      "fingerprint": "808be93ece8406888df8c86cc8818ecc222e42282e91f2c18b9b2500988cad6c",
+      "first_observation": "2026-10-17",
+      "last_observation": "2026-12-15",
+      "mae": 0.49315392556517273,
+      "mape": 1.345093705598612,
+      "observations": 60,
+      "rmse": 0.6315105595774928,
+      "scope": {
+        "crop_id": "10",
+        "scope": "all-markets"
+      },
+      "trained_at": "2026-12-16T13:18:13.802421+00:00",
+      "training_samples": 13,
+      "validation_method": "TimeSeriesSplit with 3 splits (chronological, no shuffle)",
+      "validation_samples": 33
+    },
+    "87c5fa9e1ebb227fdbe2": {
+      "baseline_mae": 0.7143939393939392,
+      "baseline_name": "Last price",
+      "beats_baseline": true,
+      "directional_accuracy": 75.0,
+      "fingerprint": "10a53882d32fe998cc84b18d871e29ad2fb9fbd78b341bb6e172cbcc777659a4",
+      "first_observation": "2026-10-17",
+      "last_observation": "2026-12-15",
+      "mae": 0.6558711251858484,
+      "mape": 1.0685918849089977,
+      "observations": 60,
+      "rmse": 0.8323831105204478,
+      "scope": {
+        "crop_id": "11",
+        "scope": "all-markets"
+      },
+      "trained_at": "2026-12-16T13:18:14.519429+00:00",
+      "training_samples": 13,
+      "validation_method": "TimeSeriesSplit with 3 splits (chronological, no shuffle)",
+      "validation_samples": 33
+    },
+    "9999e38a44025fcd258d": {
+      "baseline_mae": 0.26484848484848683,
+      "baseline_name": "Last price",
+      "beats_baseline": false,
+      "directional_accuracy": 81.25,
+      "fingerprint": "d327889c98331c0851e287c3ea18bce3aa0b46d007b86a71c40ce602bf36df4e",
+      "first_observation": "2026-10-17",
+      "last_observation": "2026-12-15",
+      "mae": 0.3321779025372673,
+      "mape": 0.4596048325584972,
+      "observations": 60,
+      "rmse": 0.4300876522087841,
+      "scope": {
+        "crop_id": "4",
+        "scope": "all-markets"
+      },
+      "trained_at": "2026-12-16T13:18:09.640435+00:00",
+      "training_samples": 13,
+      "validation_method": "TimeSeriesSplit with 3 splits (chronological, no shuffle)",
+      "validation_samples": 33
+    },
+    "9b72d290e5ba2f25a95c": {
+      "baseline_mae": 0.03984848484848521,
+      "baseline_name": "Last price",
+      "beats_baseline": false,
+      "directional_accuracy": 62.5,
+      "fingerprint": "08911a2a28c367c744c5a0bf76a54640dae132a119b953d2a2507ca618f24377",
+      "first_observation": "2026-10-17",
+      "last_observation": "2026-12-15",
+      "mae": 0.06704492222003618,
+      "mape": 0.2979416270688362,
+      "observations": 60,
+      "rmse": 0.0789847038465459,
+      "scope": {
+        "crop_id": "3",
+        "scope": "all-markets"
+      },
+      "trained_at": "2026-12-16T13:18:08.960451+00:00",
+      "training_samples": 13,
+      "validation_method": "TimeSeriesSplit with 3 splits (chronological, no shuffle)",
+      "validation_samples": 33
+    },
+    "b8cab4403d6ad68018ab": {
+      "baseline_mae": 0.3329653679653676,
+      "baseline_name": "7-day moving average",
+      "beats_baseline": false,
+      "directional_accuracy": 62.5,
+      "fingerprint": "238683af90823e77b75e19ac9b4ce98e0f3650463d9586038339e22f6f7e96e2",
+      "first_observation": "2026-10-17",
+      "last_observation": "2026-12-15",
+      "mae": 0.4505958092833095,
+      "mape": 1.742181295547891,
+      "observations": 60,
+      "rmse": 0.5446178019928007,
+      "scope": {
+        "crop_id": "9",
+        "scope": "all-markets"
+      },
+      "trained_at": "2026-12-16T13:18:13.096144+00:00",
+      "training_samples": 13,
+      "validation_method": "TimeSeriesSplit with 3 splits (chronological, no shuffle)",
+      "validation_samples": 33
+    },
+    "ec5dd10787f3992e3fdb": {
+      "baseline_mae": 0.40287878787878706,
+      "baseline_name": "Last price",
+      "beats_baseline": false,
+      "directional_accuracy": 81.25,
+      "fingerprint": "1b5d199ce9c9ac964c3cce336504f53e09fd48a2c8ba0066f1da9fdd946b588b",
+      "first_observation": "2026-10-17",
+      "last_observation": "2026-12-15",
+      "mae": 0.5115925859788255,
+      "mape": 1.266598972730527,
+      "observations": 60,
+      "rmse": 0.6318282174137922,
+      "scope": {
+        "crop_id": "2",
+        "scope": "all-markets"
+      },
+      "trained_at": "2026-12-16T13:18:08.274164+00:00",
+      "training_samples": 13,
+      "validation_method": "TimeSeriesSplit with 3 splits (chronological, no shuffle)",
+      "validation_samples": 33
+    }
+  }
+}
