@@ -13,6 +13,10 @@ AgriConnect is a Flask marketplace prototype for direct farmer-to-buyer crop sal
 
 Use `flask --app app backup-db` for an explicit SQLite backup. `flask --app app reset-db --yes` is destructive, makes a backup first, then recreates schema/master records. Ordinary startup and seeding never drop user data. Optional synthetic forecast-only rows can be added with `flask --app app seed-demo`; they are `is_verified=False`, source `SAMPLE-DEMO`, and never enter fair-price calculations.
 
+## Uploaded crop images on Render
+
+Crop image files are stored separately from the database. Render's service filesystem is ephemeral, so configure a persistent disk for the web service (for example, mount it at `/var/data`) and set `CROP_UPLOAD_DIR=/var/data/crop-images` in the service environment. New uploads will then survive deploys and restarts. The app serves uploads from this configured directory; on local development it defaults to `static/images`. Images already lost from an ephemeral filesystem cannot be restored from the database and must be uploaded again.
+
 ## Pricing and forecasts
 
 Market prices are not fabricated or hardcoded. Administrators can add crops and enter or import verified observations with state, district and market. Forecast requests use verified prices for the selected crop and location; synthetic `SAMPLE-DEMO` rows are used only when there are no verified rows for that scope and the result is explicitly labelled as demo data. Forecasts require at least 30 distinct price dates.

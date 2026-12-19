@@ -18,8 +18,8 @@ from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 from flask import (Flask, abort, current_app, flash, jsonify, redirect,
-                   render_template, render_template_string, request, session,
-                   url_for)
+                   render_template, render_template_string, request, send_from_directory,
+                   session, url_for)
 from flask_login import (LoginManager, UserMixin, current_user, login_required,
                         login_user, logout_user)
 from flask_sqlalchemy import SQLAlchemy
@@ -538,6 +538,7 @@ def create_app(test_config=None):
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
         MAX_CONTENT_LENGTH=4 * 1024 * 1024,
         WTF_CSRF_ENABLED=True,
+        CROP_UPLOAD_DIR=os.getenv("CROP_UPLOAD_DIR") or os.path.join(ROOT, "static", "images"),
     )
 
     if test_config:
@@ -550,6 +551,7 @@ def create_app(test_config=None):
     with app.app_context():
         os.makedirs(os.path.join(ROOT, "database"), exist_ok=True)
         os.makedirs(os.path.join(ROOT, "static", "images"), exist_ok=True)
+        os.makedirs(app.config["CROP_UPLOAD_DIR"], exist_ok=True)
 
         if app.config["SQLALCHEMY_DATABASE_URI"].startswith("sqlite:"):
             @event.listens_for(db.engine, "connect")
@@ -706,8 +708,11 @@ def crop_image_url(value):
     if crop is None and isinstance(value, Crop):
         crop = value
     if getattr(value, "image_filename", None):
-        path = os.path.join(ROOT, "static", "images", value.image_filename)
-        if os.path.isfile(path):
+        upload_path = os.path.join(current_app.config["CROP_UPLOAD_DIR"], value.image_filename)
+        if os.path.isfile(upload_path):
+            return url_for("uploaded_crop_image", filename=value.image_filename)
+        legacy_path = os.path.join(ROOT, "static", "images", value.image_filename)
+        if os.path.isfile(legacy_path):
             return url_for("static", filename="images/" + value.image_filename)
     slug = getattr(crop, "slug", "default")
     for ext in ("jpg", "svg"):
@@ -1026,7 +1031,7 @@ def valid_image(file):
     if not valid:
         raise ValueError("Image file signature is invalid.")
     name = "upload_" + uuid.uuid4().hex + "." + ("jpg" if ext == "jpeg" else ext)
-    file.save(os.path.join(ROOT, "static", "images", secure_filename(name)))
+    file.save(os.path.join(current_app.config["CROP_UPLOAD_DIR"], secure_filename(name)))
     return name
 
 
@@ -1169,6 +1174,10 @@ def register_routes(app):
     app.jinja_env.globals["csrf_token"] = csrf_token
     app.jinja_env.globals["crop_image_url"] = crop_image_url
     app.jinja_env.globals["market_reference"] = market_reference
+
+    @app.route("/uploads/crops/<path:filename>")
+    def uploaded_crop_image(filename):
+        return send_from_directory(app.config["CROP_UPLOAD_DIR"], filename)
 
     @app.before_request
     def enforce_csrf():
@@ -1562,9 +1571,13 @@ def register_routes(app):
                 if commit_or_rollback():
                     if new_image and old_image and old_image.startswith("upload_"):
                         try:
-                            os.remove(os.path.join(ROOT, "static", "images", old_image))
+                            os.remove(os.path.join(app.config["CROP_UPLOAD_DIR"], old_image))
                         except FileNotFoundError:
-                            current_app.logger.warning("Replaced listing image was already missing: %s", old_image)
+                            legacy_path = os.path.join(ROOT, "static", "images", old_image)
+                            try:
+                                os.remove(legacy_path)
+                            except FileNotFoundError:
+                                current_app.logger.warning("Replaced listing image was already missing: %s", old_image)
                     flash("Listing updated; out-of-range price is pending review." if outside else "Listing updated.", "success")
                     return redirect(url_for("farmer_dashboard"))
             except (ValueError, TypeError) as exc:
@@ -1587,9 +1600,13 @@ def register_routes(app):
         if commit_or_rollback():
             if old_image and old_image.startswith("upload_"):
                 try:
-                    os.remove(os.path.join(ROOT, "static", "images", old_image))
+                    os.remove(os.path.join(app.config["CROP_UPLOAD_DIR"], old_image))
                 except FileNotFoundError:
-                    current_app.logger.warning("Removed listing image was already missing: %s", old_image)
+                    legacy_path = os.path.join(ROOT, "static", "images", old_image)
+                    try:
+                        os.remove(legacy_path)
+                    except FileNotFoundError:
+                        current_app.logger.warning("Removed listing image was already missing: %s", old_image)
             flash("Listing removed; order history remains intact.", "success")
         else:
             flash("Could not remove listing.", "danger")
@@ -3116,9 +3133,10 @@ def register_commands(app):
     def selftest():
         import tempfile
         temp = os.path.join(ROOT, "database", "selftest_" + uuid.uuid4().hex + ".db")
+        test_upload_dir = os.path.join(ROOT, "database", "selftest_uploads_" + uuid.uuid4().hex)
         test_app = create_app({"TESTING": True, "WTF_CSRF_ENABLED": True, "SECRET_KEY": "selftest-secret",
                                "SQLALCHEMY_DATABASE_URI": "sqlite:///" + temp.replace("\\", "/"),
-                               "PAYMENT_MOCK": True})
+                               "PAYMENT_MOCK": True, "CROP_UPLOAD_DIR": test_upload_dir})
         client = test_app.test_client()
         client.get("/register")
         outcomes = []
@@ -3179,9 +3197,11 @@ def register_commands(app):
                 listing = CropListing.query.filter_by(farmer_id=User.query.filter_by(email="farmer@test.local").first().id).first()
                 assert listing and listing.status == "active"
                 lid = listing.id
-                assert listing.image_filename and os.path.isfile(os.path.join(ROOT,"static","images",listing.image_filename))
-                test_uploads.append(os.path.join(ROOT,"static","images",listing.image_filename))
+                assert listing.image_filename and os.path.isfile(os.path.join(test_upload_dir, listing.image_filename))
+                uploaded_filename = listing.image_filename
+                test_uploads.append(os.path.join(test_upload_dir, uploaded_filename))
                 assert os.path.isfile(os.path.join(ROOT,"static","images","crop_tomato.svg"))
+            assert client.get("/uploads/crops/" + uploaded_filename).status_code == 200
             with test_app.app_context():
                 db.session.remove()
                 db.engine.dispose()
@@ -3626,6 +3646,10 @@ def register_commands(app):
                     os.remove(path)
                 except FileNotFoundError:
                     pass
+            try:
+                os.rmdir(test_upload_dir)
+            except FileNotFoundError:
+                pass
 
 
 app = create_app()
