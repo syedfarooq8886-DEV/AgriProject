@@ -10,6 +10,7 @@ import re
 import shutil
 import traceback
 import uuid
+from flask_migrate import Migrate
 from decimal import Decimal, ROUND_HALF_UP
 from datetime import date, datetime, timedelta
 from functools import wraps
@@ -36,6 +37,7 @@ except ImportError:
 ROOT = os.path.abspath(os.path.dirname(__file__))
 load_dotenv(os.path.join(ROOT, ".env"))
 db = SQLAlchemy()
+migrate = Migrate()
 login_manager = LoginManager()
 login_manager.login_view = "login"
 ALLOWED_IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
@@ -525,6 +527,7 @@ def create_app(test_config=None):
                 "postgresql://", "postgresql+psycopg://", 1
             )
 
+
     app.config.update(
         SECRET_KEY=os.getenv("SECRET_KEY") or "development-only-change-me",
         SQLALCHEMY_DATABASE_URI=database_url or (
@@ -539,51 +542,89 @@ def create_app(test_config=None):
 
     if test_config:
         app.config.update(test_config)
+
     db.init_app(app)
+    migrate.init_app(app, db)
     login_manager.init_app(app)
+
     with app.app_context():
         os.makedirs(os.path.join(ROOT, "database"), exist_ok=True)
         os.makedirs(os.path.join(ROOT, "static", "images"), exist_ok=True)
+
         if app.config["SQLALCHEMY_DATABASE_URI"].startswith("sqlite:"):
             @event.listens_for(db.engine, "connect")
             def sqlite_foreign_keys(connection, _):
                 cursor = connection.cursor()
                 cursor.execute("PRAGMA foreign_keys=ON")
                 cursor.close()
+
         db.create_all()
         uri = app.config["SQLALCHEMY_DATABASE_URI"]
+
         if uri.startswith("sqlite:"):
-            db_path = uri.replace("sqlite:///","",1)
+            db_path = uri.replace("sqlite:///", "", 1)
             if not os.path.isabs(db_path):
                 db_path = os.path.abspath(db_path)
+
             migration_map = {
                 "farmer_profile": {
-                    "pincode": "VARCHAR(10)", "self_shipment_preference": "VARCHAR(20)",
-                    "bank_holder_name": "VARCHAR(160)", "bank_name": "VARCHAR(160)",
-                    "encrypted_account_number": "TEXT", "bank_account_mask": "VARCHAR(4)",
-                    "ifsc": "VARCHAR(11)", "upi_id": "VARCHAR(160)",
+                    "pincode": "VARCHAR(10)",
+                    "self_shipment_preference": "VARCHAR(20)",
+                    "bank_holder_name": "VARCHAR(160)",
+                    "bank_name": "VARCHAR(160)",
+                    "encrypted_account_number": "TEXT",
+                    "bank_account_mask": "VARCHAR(4)",
+                    "ifsc": "VARCHAR(11)",
+                    "upi_id": "VARCHAR(160)",
                 },
                 "business_profile": {
-                    "buyer_type": "VARCHAR(20)", "delivery_address": "VARCHAR(500)",
-                    "district": "VARCHAR(100)", "state": "VARCHAR(100)", "pincode": "VARCHAR(10)",
+                    "buyer_type": "VARCHAR(20)",
+                    "delivery_address": "VARCHAR(500)",
+                    "district": "VARCHAR(100)",
+                    "state": "VARCHAR(100)",
+                    "pincode": "VARCHAR(10)",
                 },
                 "order": {
-                    "crop_subtotal": "FLOAT", "cgst": "FLOAT", "sgst": "FLOAT",
-                    "shipping": "FLOAT", "convenience_fee": "FLOAT", "grand_total": "FLOAT",
-                    "invoice_number": "VARCHAR(40)", "deleted_at": "DATETIME",
+                    "crop_subtotal": "FLOAT",
+                    "cgst": "FLOAT",
+                    "sgst": "FLOAT",
+                    "shipping": "FLOAT",
+                    "convenience_fee": "FLOAT",
+                    "grand_total": "FLOAT",
+                    "invoice_number": "VARCHAR(40)",
+                    "deleted_at": "DATETIME",
                 },
                 "order_item": {
-                    "crop_subtotal": "FLOAT", "cgst": "FLOAT", "sgst": "FLOAT",
-                    "shipping": "FLOAT", "convenience_fee": "FLOAT", "grand_total": "FLOAT",
-                    "shipment_method": "VARCHAR(20)", "shipment_status": "VARCHAR(30)",
+                    "crop_subtotal": "FLOAT",
+                    "cgst": "FLOAT",
+                    "sgst": "FLOAT",
+                    "shipping": "FLOAT",
+                    "convenience_fee": "FLOAT",
+                    "grand_total": "FLOAT",
+                    "shipment_method": "VARCHAR(20)",
+                    "shipment_status": "VARCHAR(30)",
                     "deleted_at": "DATETIME",
                 },
             }
+
             missing_migrations = []
+
             for table_name, new_columns in migration_map.items():
-                columns = {column["name"] for column in inspect(db.engine).get_columns(table_name)}
-                missing_migrations.extend((table_name, name, sql_type) for name, sql_type in new_columns.items() if name not in columns)
-            columns = {column["name"] for column in inspect(db.engine).get_columns("market_price")}
+                columns = {
+                    column["name"]
+                    for column in inspect(db.engine).get_columns(table_name)
+                }
+                missing_migrations.extend(
+                    (table_name, name, sql_type)
+                    for name, sql_type in new_columns.items()
+                    if name not in columns
+                )
+
+            columns = {
+                column["name"]
+                for column in inspect(db.engine).get_columns("market_price")
+            }
+
             new_columns = {
                 "min_price": "FLOAT",
                 "max_price": "FLOAT",
@@ -591,25 +632,38 @@ def create_app(test_config=None):
                 "variety": "VARCHAR(100)",
                 "grade": "VARCHAR(40)",
             }
+
             missing = [name for name in new_columns if name not in columns]
+
             if (missing or missing_migrations) and os.path.isfile(db_path):
                 stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-                backup = os.path.join(os.path.dirname(db_path), "backup_" + stamp + ".db")
+                backup = os.path.join(
+                    os.path.dirname(db_path), "backup_" + stamp + ".db"
+                )
                 shutil.copy2(db_path, backup)
+
                 with db.engine.begin() as connection:
                     for name, sql_type in new_columns.items():
                         if name in missing:
                             connection.exec_driver_sql(
-                                'ALTER TABLE market_price ADD COLUMN "{0}" {1}'.format(name, sql_type)
+                                'ALTER TABLE market_price ADD COLUMN "{0}" {1}'.format(
+                                    name, sql_type
+                                )
                             )
+
                     for table_name, name, sql_type in missing_migrations:
                         connection.exec_driver_sql(
-                            'ALTER TABLE "{0}" ADD COLUMN "{1}" {2}'.format(table_name, name, sql_type)
+                            'ALTER TABLE "{0}" ADD COLUMN "{1}" {2}'.format(
+                                table_name, name, sql_type
+                            )
                         )
+
         seed_master_data()
+
     register_routes(app)
     register_commands(app)
     return app
+
 
 
 @login_manager.user_loader
@@ -3485,7 +3539,10 @@ def register_commands(app):
                 test_app.cli.commands["run-subscriptions"].callback()
             with test_app.app_context():
                 subscription = db.session.get(Subscription,sub_id)
-                assert subscription.cycle_key == date.today().isoformat(), (subscription.cycle_key, date.today().isoformat(), result.output)
+                assert subscription.cycle_key == date.today().isoformat(), (
+                    subscription.cycle_key,
+                    date.today().isoformat(),
+                )
                 after = Order.query.filter_by(buyer_id=subscription.buyer_id,payment_method="cod").count()
                 assert after == existing + 1
             with test_app.app_context():
