@@ -14,10 +14,17 @@
   </div>
   <form method="post">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <label class="form-label">Payment</label><select class="form-select mb-3" name="payment_method"><option value="online">Online with Razorpay test payment</option><option value="cod">Cash on delivery</option></select>
+    <label class="form-label">Payment</label><select class="form-select mb-3" id="payment-method" name="payment_method"><option value="online">Online with UPI QR / Razorpay</option><option value="cod">Cash on delivery</option></select>
+    <div class="alert alert-info py-2" id="online-payment-info"><strong>UPI QR enabled:</strong> after placing the order, a payment QR will appear on the payment page. Scan it with any UPI app or use the Razorpay payment window.</div>
     <label class="form-label">Preferred delivery date</label><input class="form-control mb-3" type="date" name="delivery_date">
     <label class="form-label">Delivery slot</label><select class="form-select mb-3" name="delivery_slot"><option value="morning">Morning</option><option value="afternoon">Afternoon</option><option value="evening">Evening</option></select>
     <button class="btn btn-success btn-lg">Create order</button>
   </form>
 </main>
+<script>
+document.getElementById("payment-method").addEventListener("change", function () {
+  document.getElementById("online-payment-info").style.display =
+    this.value === "online" ? "block" : "none";
+});
+</script>
 {% endblock %}

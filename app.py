@@ -1863,8 +1863,30 @@ def register_routes(app):
         payment_obj = Payment.query.filter_by(order_id=order.id).first()
         if not payment_obj:
             abort(404)
+        qr_data_uri = None
+        if current_app.config.get("PAYMENT_MOCK"):
+            qr_data_uri = create_mock_payment_qr(order, payment_obj)
         return render_template("payment.html", order=order, payment=payment_obj,
-                               key_id=os.getenv("RAZORPAY_KEY_ID", "") if not current_app.config.get("PAYMENT_MOCK") else "rzp_test_mock")
+                               key_id=os.getenv("RAZORPAY_KEY_ID", "") if not current_app.config.get("PAYMENT_MOCK") else "rzp_test_mock",
+                               qr_data_uri=qr_data_uri)
+
+    def create_mock_payment_qr(order, payment):
+        try:
+            import qrcode
+        except ImportError:
+            current_app.logger.warning("QR preview unavailable: install the qrcode package")
+            return None
+        upi_uri = (
+            "upi://pay?pa=success@razorpay&pn=AgriConnect"
+            "&am={0:.2f}&tr={1}&tn={2}".format(order.total, payment.razorpay_order_id or "test_order", "Order " + str(order.id))
+        )
+        qr = qrcode.QRCode(version=None, error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=8, border=4)
+        qr.add_data(upi_uri)
+        qr.make(fit=True)
+        image = qr.make_image(fill_color="#000000", back_color="#FFFFFF")
+        output = io.BytesIO()
+        image.save(output, format="PNG")
+        return "data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii")
 
     def gateway_verify(payment, rp_payment_id, signature):
         try:
@@ -3205,7 +3227,9 @@ def register_commands(app):
                 assert order.total == 156 and amount == 15600
                 assert len(order.items) == 2
                 assert round(sum(item.shipping for item in order.items), 2) == round(order.shipping, 2)
-            assert client.get("/payment/"+str(oid)).status_code == 200
+            payment_html = client.get("/payment/"+str(oid))
+            assert payment_html.status_code == 200
+            assert b"data:image/png;base64," in payment_html.data
             forged = {"order_id":oid,"razorpay_order_id":rp_oid,"razorpay_payment_id":"pay_bad","razorpay_signature":"no"}
             assert post("/payment/verify", json_data=forged).status_code == 400
             signature = hmac.new(b"test_secret",(rp_oid+"|pay_good").encode(),hashlib.sha256).hexdigest()

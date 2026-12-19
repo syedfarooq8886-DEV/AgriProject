@@ -1,1 +1,91 @@
-{% extends "base.html" %}{% block title %}Payment{% endblock %}{% block content %}<main class="container py-5" style="max-width:720px"><h1>Payment for order #{{ order.id }}</h1><p>Amount ₹{{ '%.2f'|format(order.total) }} ({{ payment.amount_paise }} paise). Payment status: {{ payment.status }}.</p>{% if not key_id %}<div class="alert alert-warning">Payment gateway not configured. Set Razorpay TEST keys in .env or select COD at checkout. No payment has been recorded.</div>{% else %}<p>Complete payment through Razorpay Checkout. Confirmation is only recorded after server-side signature and provider verification.</p><button id="pay-now" class="btn btn-success btn-lg">Pay securely</button><div id="payment-result" class="mt-3" aria-live="polite"></div>{% endif %}</main>{% if key_id %}<script src="https://checkout.razorpay.com/v1/checkout.js"></script><script>document.getElementById("pay-now").addEventListener("click",function(){var options={key:{{ key_id|tojson }},amount:{{ payment.amount_paise }},currency:"INR",name:"AgriConnect",description:"Order #{{ order.id }}",order_id:{{ payment.razorpay_order_id|tojson }},handler:function(r){fetch("{{ url_for('payment_verify') }}",{method:"POST",headers:{"Content-Type":"application/json","X-CSRFToken":document.querySelector('meta[name=csrf-token]').content},body:JSON.stringify({order_id:{{ order.id }},razorpay_order_id:r.razorpay_order_id,razorpay_payment_id:r.razorpay_payment_id,razorpay_signature:r.razorpay_signature})}).then(function(x){return x.json().then(function(j){if(!x.ok)throw j;return j})}).then(function(j){document.getElementById("payment-result").textContent=j.message;location.href="{{ url_for('orders') }}"}).catch(function(e){document.getElementById("payment-result").textContent=e.message||"Payment verification failed."})},modal:{ondismiss:function(){document.getElementById("payment-result").textContent="Payment not confirmed. You can retry this order."}}};var rzp=new Razorpay(options);rzp.on("payment.failed",function(e){fetch("{{ url_for('payment_failed') }}",{method:"POST",headers:{"Content-Type":"application/json","X-CSRFToken":document.querySelector('meta[name=csrf-token]').content},body:JSON.stringify({razorpay_order_id:{{ payment.razorpay_order_id|tojson }},reason:e.error.description||"Payment failed"})});document.getElementById("payment-result").textContent="Payment failed; no stock was reduced."});rzp.open()});</script>{% endif %}{% endblock %}
+{% extends "base.html" %}
+{% block title %}Payment{% endblock %}
+{% block content %}
+<main class="container py-5" style="max-width:720px">
+  <h1>Payment for order #{{ order.id }}</h1>
+  <p>Amount ₹{{ '%.2f'|format(order.total) }} ({{ payment.amount_paise }} paise). Payment status: {{ payment.status }}.</p>
+  {% if not key_id %}
+    <div class="alert alert-warning">Payment gateway not configured. Set Razorpay TEST keys in .env or select COD at checkout. No payment has been recorded.</div>
+  {% else %}
+    <div class="card p-4 text-center mb-3">
+      <h2 class="h5">Scan &amp; Pay with UPI</h2>
+      {% if qr_data_uri %}
+        <img src="{{ qr_data_uri }}" alt="UPI payment QR code for order {{ order.id }}" class="img-fluid mx-auto d-block" style="max-width:280px">
+        <p class="small text-muted mt-2 mb-0">Mock test QR. Use <strong>success@razorpay</strong> in Razorpay test UPI for a successful payment simulation.</p>
+      {% else %}
+        <p class="mb-2">Open the secure payment window. On a desktop, Razorpay will show a UPI QR; on a phone, choose an installed UPI app.</p>
+      {% endif %}
+    </div>
+    <p>Confirmation is only recorded after server-side signature and provider verification.</p>
+    <button id="pay-now" class="btn btn-success btn-lg">Pay securely</button>
+    <div id="payment-result" class="mt-3" aria-live="polite"></div>
+  {% endif %}
+</main>
+{% if key_id %}
+<script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+<script>
+document.getElementById("pay-now").addEventListener("click", function () {
+  var options = {
+    key: {{ key_id|tojson }},
+    amount: {{ payment.amount_paise }},
+    currency: "INR",
+    name: "AgriConnect",
+    description: "Order #{{ order.id }}",
+    order_id: {{ payment.razorpay_order_id|tojson }},
+    config: {
+      display: {
+        blocks: {
+          upi: {
+            name: "UPI QR & Apps",
+            instruments: [{ method: "upi", flows: ["qr", "intent"] }]
+          }
+        },
+        sequence: ["block.upi"],
+        preferences: { show_default_blocks: false }
+      }
+    },
+    handler: function (r) {
+      fetch("{{ url_for('payment_verify') }}", {
+        method: "POST",
+        headers: {"Content-Type":"application/json", "X-CSRFToken":document.querySelector('meta[name=csrf-token]').content},
+        body: JSON.stringify({
+          order_id: {{ order.id }},
+          razorpay_order_id: r.razorpay_order_id,
+          razorpay_payment_id: r.razorpay_payment_id,
+          razorpay_signature: r.razorpay_signature
+        })
+      }).then(function (x) {
+        return x.json().then(function (j) {
+          if (!x.ok) throw j;
+          return j;
+        });
+      }).then(function (j) {
+        document.getElementById("payment-result").textContent = j.message;
+        location.href = "{{ url_for('orders') }}";
+      }).catch(function (e) {
+        document.getElementById("payment-result").textContent = e.message || "Payment verification failed.";
+      });
+    },
+    modal: {
+      ondismiss: function () {
+        document.getElementById("payment-result").textContent = "Payment not confirmed. You can retry this order.";
+      }
+    }
+  };
+  var rzp = new Razorpay(options);
+  rzp.on("payment.failed", function (e) {
+    fetch("{{ url_for('payment_failed') }}", {
+      method: "POST",
+      headers: {"Content-Type":"application/json", "X-CSRFToken":document.querySelector('meta[name=csrf-token]').content},
+      body: JSON.stringify({
+        razorpay_order_id: {{ payment.razorpay_order_id|tojson }},
+        reason: e.error.description || "Payment failed"
+      })
+    });
+    document.getElementById("payment-result").textContent = "Payment failed; no stock was reduced.";
+  });
+  rzp.open();
+});
+</script>
+{% endif %}
+{% endblock %}
