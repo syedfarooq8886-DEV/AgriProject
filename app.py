@@ -41,7 +41,14 @@ migrate = Migrate()
 login_manager = LoginManager()
 login_manager.login_view = "login"
 ALLOWED_IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
-CROPS = ["Tomato", "Onion", "Paddy", "Groundnut", "Chilli", "Potato"]
+CROPS = [
+    "Tomato", "Onion", "Paddy", "Groundnut", "Chilli", "Potato",
+    "Wheat", "Maize", "Bajra", "Jowar", "Ragi", "Soybean", "Mustard",
+    "Cotton", "Sugarcane", "Turmeric", "Ginger", "Garlic", "Brinjal",
+    "Okra", "Cabbage", "Cauliflower", "Carrot", "Cucumber", "Peas",
+    "Green Gram", "Black Gram", "Chickpea", "Banana", "Mango", "Coconut",
+    "Sesame", "Sunflower", "Coriander",
+]
 
 
 def commit_or_rollback():
@@ -3174,6 +3181,7 @@ def register_commands(app):
                 farmer.farmer_profile.verification_status = "verified"
                 admin = User.query.filter_by(role="admin").first()
                 assert farmer and admin and User.query.filter_by(email="buyer@test.local").first()
+                assert Crop.query.filter_by(name="Wheat", slug="wheat").first()
                 db.session.commit()
             client.post("/login", data={"email":"farmer@test.local", "password":"Farmer123", "csrf_token":token()})
             assert client.get("/farmer").status_code == 200
