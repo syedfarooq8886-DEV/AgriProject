@@ -715,6 +715,10 @@ def crop_image_url(value):
     if crop is None and isinstance(value, Crop):
         crop = value
     if getattr(value, "image_filename", None):
+        svg_filename = os.path.splitext(value.image_filename)[0] + ".svg"
+        svg_path = os.path.join(ROOT, "static", "images", svg_filename)
+        if os.path.isfile(svg_path):
+            return url_for("static", filename="images/" + svg_filename)
         upload_path = os.path.join(current_app.config["CROP_UPLOAD_DIR"], value.image_filename)
         if os.path.isfile(upload_path):
             return url_for("uploaded_crop_image", filename=value.image_filename)

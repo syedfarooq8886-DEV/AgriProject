@@ -17,6 +17,8 @@ Use `flask --app app backup-db` for an explicit SQLite backup. `flask --app app 
 
 Crop image files are stored separately from the database. Render's service filesystem is ephemeral, so configure a persistent disk for the web service (for example, mount it at `/var/data`) and set `CROP_UPLOAD_DIR=/var/data/crop-images` in the service environment. New uploads will then survive deploys and restarts. The app serves uploads from this configured directory; on local development it defaults to `static/images`. Images already lost from an ephemeral filesystem cannot be restored from the database and must be uploaded again.
 
+Curated uploaded photos can also be shipped with the app as `static/images/upload_*.svg` companions. When present, these SVGs embed and display the photo instead of its corresponding JPG/WebP file; they are not vector tracings. Runtime uploads still require persistent storage.
+
 ## Pricing and forecasts
 
 Market prices are not fabricated or hardcoded. The default crop catalogue includes common grains, pulses, vegetables, fruits, spices and cash crops, and startup adds any missing defaults to an existing database without resetting it. Administrators can add more crops and enter or import verified observations with state, district and market. Forecast requests use verified prices for the selected crop and location; synthetic `SAMPLE-DEMO` rows are used only when there are no verified rows for that scope and the result is explicitly labelled as demo data. Forecasts require at least 30 distinct price dates.

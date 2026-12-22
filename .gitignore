@@ -13,3 +13,4 @@ database/*.db
 instance/
 
 static/images/upload_*
+!static/images/upload_*.svg
