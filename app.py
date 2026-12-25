@@ -43,12 +43,18 @@ login_manager.login_view = "login"
 ALLOWED_IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
 CROPS = [
     "Tomato", "Onion", "Paddy", "Groundnut", "Chilli", "Potato",
-    "Wheat", "Maize", "Bajra", "Jowar", "Ragi", "Soybean", "Mustard",
+    "Wheat", "Corn", "Bajra", "Jowar", "Ragi", "Soybean", "Mustard",
     "Cotton", "Sugarcane", "Turmeric", "Ginger", "Garlic", "Brinjal",
-    "Okra", "Cabbage", "Cauliflower", "Carrot", "Cucumber", "Peas",
-    "Green Gram", "Black Gram", "Chickpea", "Banana", "Mango", "Coconut",
+    "Ladyfinger", "Cabbage", "Cauliflower", "Carrot", "Cucumber", "Peas",
+    "Capsicum", "Radish", "Drumstick", "Ridge Gourd",
+    "Green Gram", "Black Gram", "Chickpea", "Mango", "Coconut",
     "Sesame", "Sunflower", "Coriander",
 ]
+CROP_ALIASES = {
+    "Corn": ("Maize",),
+    "Ladyfinger": ("Ladies Finger", "Okra"),
+}
+REMOVED_CROPS = ("Banana",)
 
 
 def commit_or_rollback():
@@ -680,7 +686,44 @@ def load_user(user_id):
     return db.session.get(User, int(user_id))
 
 
+CROP_REFERENCE_MODELS = (
+    CropListing, MarketPrice, PriceRule, ModelRun, Prediction,
+    SupportPrice, BulkRequest,
+)
+
+
 def seed_master_data():
+    for name, aliases in CROP_ALIASES.items():
+        crop = Crop.query.filter(func.lower(Crop.name) == name.lower()).first()
+        alias_crops = [
+            alias_crop
+            for alias in aliases
+            for alias_crop in Crop.query.filter(
+                func.lower(Crop.name) == alias.lower()
+            ).all()
+        ]
+        if crop is None and alias_crops:
+            crop = alias_crops.pop(0)
+            crop.name = name
+            slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+            if Crop.query.filter_by(slug=slug).first():
+                suffix = hashlib.sha256(name.casefold().encode("utf-8")).hexdigest()[:8]
+                slug = (slug[:111] + "-" + suffix)[:120]
+            crop.slug = slug
+        if crop is not None:
+            for alias_crop in alias_crops:
+                for model in CROP_REFERENCE_MODELS:
+                    model.query.filter_by(crop_id=alias_crop.id).update(
+                        {model.crop_id: crop.id}, synchronize_session=False
+                    )
+                db.session.delete(alias_crop)
+    for name in REMOVED_CROPS:
+        crop = Crop.query.filter(func.lower(Crop.name) == name.lower()).first()
+        if crop is not None and not any(
+            model.query.filter_by(crop_id=crop.id).first()
+            for model in CROP_REFERENCE_MODELS
+        ):
+            db.session.delete(crop)
     for name in CROPS:
         slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
         if not Crop.query.filter_by(name=name).first():
@@ -3174,8 +3217,45 @@ def register_commands(app):
             return client.post(path, data=data, follow_redirects=True)
         def register(name, email, role, password="Farmer123"):
             return post("/register", {"name": name, "email": email, "role": role, "password": password, "state": "Test", "phone": "9999999999"})
+        def crop_catalog_check():
+            with test_app.app_context():
+                for name in ("Corn", "Ladyfinger"):
+                    db.session.delete(Crop.query.filter_by(name=name).one())
+                db.session.flush()
+                old_crops = {
+                    "Maize": "maize",
+                    "Ladies Finger": "ladies-finger",
+                    "Okra": "okra",
+                    "Banana": "banana",
+                }
+                crops = {
+                    name: Crop(name=name, slug=slug)
+                    for name, slug in old_crops.items()
+                }
+                db.session.add_all(crops.values())
+                db.session.flush()
+                for name, price in (("Maize", 10), ("Ladies Finger", 20), ("Okra", 30)):
+                    db.session.add(MarketPrice(
+                        crop_id=crops[name].id,
+                        price=price,
+                        price_date=date.today(),
+                    ))
+                db.session.commit()
+
+                seed_master_data()
+
+                names = {crop.name for crop in Crop.query.all()}
+                assert {"Corn", "Ladyfinger", "Capsicum", "Radish", "Drumstick", "Ridge Gourd"} <= names
+                assert not {"Maize", "Okra", "Ladies Finger", "Banana"} & names
+                corn = Crop.query.filter_by(name="Corn").one()
+                ladyfinger = Crop.query.filter_by(name="Ladyfinger").one()
+                assert MarketPrice.query.filter_by(crop_id=corn.id).count() == 1
+                assert MarketPrice.query.filter_by(crop_id=ladyfinger.id).count() == 2
+                seed_master_data()
+                assert Crop.query.filter_by(name="Ladyfinger").count() == 1
         # Save a fresh CSRF session for each client.
         check("CSRF enforced", lambda: (_ for _ in ()).throw(AssertionError("POST without token accepted")) if client.post("/register", data={"name":"x"}) .status_code != 400 else None)
+        check("Crop catalog aliases and legacy data", crop_catalog_check)
         def auth_check():
             register("Farmer", "farmer@test.local", "farmer")
             register("Buyer", "buyer@test.local", "buyer")
