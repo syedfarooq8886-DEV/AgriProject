@@ -4,7 +4,6 @@ import hashlib
 import hmac
 import io
 import json
-import logging
 import os
 import re
 import shutil
@@ -12,7 +11,7 @@ import traceback
 import uuid
 from flask_migrate import Migrate
 from decimal import Decimal, ROUND_HALF_UP
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from functools import wraps
 from urllib.parse import urlparse
 
@@ -57,6 +56,10 @@ CROP_ALIASES = {
 REMOVED_CROPS = ("Banana",)
 
 
+def utcnow():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 def commit_or_rollback():
     try:
         db.session.commit()
@@ -75,7 +78,7 @@ class User(UserMixin, db.Model):
     role = db.Column(db.String(20), nullable=False, index=True)
     phone = db.Column(db.String(30))
     active = db.Column(db.Boolean, default=True, nullable=False)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
     farmer_profile = db.relationship("FarmerProfile", backref="user", uselist=False, cascade="all, delete-orphan", foreign_keys="FarmerProfile.user_id")
     business_profile = db.relationship("BusinessProfile", backref="user", uselist=False, cascade="all, delete-orphan", foreign_keys="BusinessProfile.user_id")
 
@@ -154,7 +157,7 @@ class CropListing(db.Model):
     image_filename = db.Column(db.String(255))
     status = db.Column(db.String(30), default="active", nullable=False, index=True)
     exceptional_reason = db.Column(db.String(500))
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
     crop = db.relationship("Crop")
     farmer = db.relationship("User", foreign_keys=[farmer_id])
 
@@ -182,7 +185,7 @@ class ModelRun(db.Model):
     crop_id = db.Column(db.Integer, db.ForeignKey("crop.id"), nullable=False, index=True)
     scope = db.Column(db.String(255), nullable=False)
     horizon = db.Column(db.Integer, nullable=False)
-    trained_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    trained_at = db.Column(db.DateTime, default=utcnow, nullable=False)
     rows = db.Column(db.Integer, nullable=False)
     first_date = db.Column(db.Date)
     last_date = db.Column(db.Date)
@@ -209,7 +212,7 @@ class PriceRequest(db.Model):
     status = db.Column(db.String(20), default="pending", nullable=False)
     decided_by = db.Column(db.Integer, db.ForeignKey("user.id"))
     decision_reason = db.Column(db.String(500))
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
 
 
 class Cart(db.Model):
@@ -234,7 +237,7 @@ class Order(db.Model):
     total = db.Column(db.Float, nullable=False)
     delivery_date = db.Column(db.Date)
     delivery_slot = db.Column(db.String(20))
-    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
     crop_subtotal = db.Column(db.Float)
     cgst = db.Column(db.Float)
     sgst = db.Column(db.Float)
@@ -279,7 +282,7 @@ class PreOrder(db.Model):
     advance_price = db.Column(db.Float, nullable=False)
     status = db.Column(db.String(20), default="pending", nullable=False)
     order_id = db.Column(db.Integer, db.ForeignKey("order.id"))
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
     listing = db.relationship("CropListing")
     buyer = db.relationship("User")
 
@@ -293,7 +296,7 @@ class Payment(db.Model):
     razorpay_payment_id = db.Column(db.String(100), unique=True, index=True)
     signature = db.Column(db.String(255))
     failure_reason = db.Column(db.String(500))
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
 
 
 class Transaction(db.Model):
@@ -304,7 +307,7 @@ class Transaction(db.Model):
     kind = db.Column(db.String(30), default="payment")
     reference = db.Column(db.String(255))
     status = db.Column(db.String(30), default="recorded")
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
 
 
 class Refund(db.Model):
@@ -314,7 +317,7 @@ class Refund(db.Model):
     status = db.Column(db.String(30), default="requested")
     razorpay_refund_id = db.Column(db.String(100), unique=True)
     reference = db.Column(db.String(255))
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
 
 
 class Prediction(db.Model):
@@ -327,7 +330,7 @@ class Prediction(db.Model):
     mae = db.Column(db.Float)
     points = db.Column(db.Integer)
     is_sample = db.Column(db.Boolean, default=False)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
 
 
 class Enquiry(db.Model):
@@ -337,9 +340,9 @@ class Enquiry(db.Model):
     farmer_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
     subject = db.Column(db.String(200), nullable=False)
     status = db.Column(db.String(20), default="open", nullable=False)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
-    updated_at = db.Column(db.DateTime, default=datetime.utcnow)
-    last_message_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
+    updated_at = db.Column(db.DateTime, default=utcnow)
+    last_message_at = db.Column(db.DateTime, default=utcnow)
     listing = db.relationship("CropListing")
     buyer = db.relationship("User", foreign_keys=[buyer_id])
     farmer = db.relationship("User", foreign_keys=[farmer_id])
@@ -351,7 +354,7 @@ class EnquiryMessage(db.Model):
     enquiry_id = db.Column(db.Integer, db.ForeignKey("enquiry.id", ondelete="CASCADE"), nullable=False)
     sender_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
     body = db.Column(db.String(1000), nullable=False)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
     read_at = db.Column(db.DateTime)
     sender = db.relationship("User")
 
@@ -362,7 +365,7 @@ class Notification(db.Model):
     kind = db.Column(db.String(40), nullable=False)
     message = db.Column(db.String(500), nullable=False)
     read_at = db.Column(db.DateTime)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
 
 
 class FraudFlag(db.Model):
@@ -371,7 +374,7 @@ class FraudFlag(db.Model):
     category = db.Column(db.String(80), nullable=False)
     detail = db.Column(db.String(500), nullable=False)
     resolved = db.Column(db.Boolean, default=False, nullable=False)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
     user = db.relationship("User")
 
 
@@ -400,7 +403,7 @@ class Subsidy(db.Model):
     amount = db.Column(db.Float, nullable=False)
     status = db.Column(db.String(30), default="approved")
     reference = db.Column(db.String(255))
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
 
 
 class Complaint(db.Model):
@@ -413,7 +416,7 @@ class Complaint(db.Model):
     status = db.Column(db.String(30), default="open")
     resolution = db.Column(db.Text)
     decided_by = db.Column(db.Integer, db.ForeignKey("user.id"))
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
 
 
 class Review(db.Model):
@@ -424,7 +427,7 @@ class Review(db.Model):
     stars = db.Column(db.Integer, nullable=False)
     body = db.Column(db.String(1000))
     visible = db.Column(db.Boolean, default=True)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
 
 
 class Subscription(db.Model):
@@ -469,7 +472,7 @@ class Setting(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     key = db.Column(db.String(100), unique=True, nullable=False, index=True)
     value = db.Column(db.Text, nullable=False)
-    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=utcnow, onupdate=utcnow)
 
 
 class ShippingPartner(db.Model):
@@ -478,7 +481,7 @@ class ShippingPartner(db.Model):
     contact = db.Column(db.String(160))
     service_area = db.Column(db.String(500))
     active = db.Column(db.Boolean, default=True, nullable=False)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
 
 
 class Shipment(db.Model):
@@ -492,7 +495,7 @@ class Shipment(db.Model):
     self_accepted = db.Column(db.Boolean, default=False, nullable=False)
     accepted_by = db.Column(db.Integer, db.ForeignKey("user.id"))
     accepted_at = db.Column(db.DateTime)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
     order_item = db.relationship("OrderItem", foreign_keys=[order_item_id])
     partner = db.relationship("ShippingPartner")
 
@@ -508,7 +511,7 @@ class Payout(db.Model):
     bank_reference = db.Column(db.String(255))
     paid_at = db.Column(db.DateTime)
     failed_reason = db.Column(db.String(500))
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
     order_item = db.relationship("OrderItem", foreign_keys=[order_item_id])
     farmer = db.relationship("User", foreign_keys=[farmer_id])
 
@@ -520,7 +523,7 @@ class AuditLog(db.Model):
     target_type = db.Column(db.String(80))
     target_id = db.Column(db.Integer)
     detail = db.Column(db.Text)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False, index=True)
+    created_at = db.Column(db.DateTime, default=utcnow, nullable=False, index=True)
     actor = db.relationship("User", foreign_keys=[actor_id])
 
 
@@ -844,7 +847,7 @@ def parse_csv_date(value):
 
 def import_price_csv(path, unit="per_kg", create_missing=False, filename=None, force_sample=False):
     filename = filename or os.path.basename(path)
-    is_sample = force_sample or "SAMPLE" in filename.upper()
+    is_sample = force_sample
     source = "SAMPLE-DEMO" if is_sample else "CSV import " + filename + " " + datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     aliases = {
         "crop": ("crop", "commodity"),
@@ -852,9 +855,9 @@ def import_price_csv(path, unit="per_kg", create_missing=False, filename=None, f
         "district": ("district",),
         "market": ("market",),
         "date": ("date", "arrival_date"),
-        "modal_price": ("modal_price", "modal price", "price"),
-        "min_price": ("min_price", "min price"),
-        "max_price": ("max_price", "max price"),
+        "modal_price": ("modal_price", "modal_price_inr", "modal price", "price"),
+        "min_price": ("min_price", "min_price_inr", "min price"),
+        "max_price": ("max_price", "max_price_inr", "max price"),
         "arrivals_qty": ("arrivals_qty", "arrivals"),
         "variety": ("variety",),
         "grade": ("grade",),
@@ -1032,7 +1035,6 @@ def train_and_register_models(horizon):
         except Exception:
             continue
         distinct_dates = sorted({row.price_date for row in rows})
-        from ml_models.predictor import save_model_bundle
         scope_name = "All-market crop average"
         from ml_models.predictor import _model_paths
         model_path, _, _, _ = _model_paths(
@@ -1192,8 +1194,8 @@ def decrypt_account_number(value):
         return None
 
 
-def next_invoice_number(order_id):
-    current = datetime.utcnow().strftime("%Y%m%d")
+def next_invoice_number(_order_id):
+    current = utcnow().strftime("%Y%m%d")
     count = db.session.query(func.count(Order.id)).filter(Order.invoice_number.isnot(None)).scalar() or 0
     return "AGRI-" + current + "-" + str(count + 1).zfill(6)
 
@@ -1202,7 +1204,7 @@ def create_payout_for_item(item, trigger_time=None):
     existing = Payout.query.filter_by(order_item_id=item.id).first()
     if existing:
         return existing
-    trigger_time = trigger_time or datetime.utcnow()
+    trigger_time = trigger_time or utcnow()
     sla_hours = int(setting_value("PAYOUT_SLA_HOURS", os.getenv("PAYOUT_SLA_HOURS", "24")))
     shipment = Shipment.query.filter_by(order_item_id=item.id).first()
     shipping_credit = 0.0
@@ -1433,11 +1435,17 @@ def register_routes(app):
         gross_grand = sum((o.grand_total if o.grand_total is not None else o.total for o in paid_orders), 0.0)
         processed_refunds = db.session.query(func.coalesce(func.sum(Refund.amount_paise), 0)).filter(Refund.status == "processed").scalar() or 0
         grand = round(max(gross_grand - (processed_refunds / 100.0), 0.0), 2)
+        today_start = datetime.combine(date.today(), datetime.min.time())
+        tomorrow_start = today_start + timedelta(days=1)
+        today_transactions = Transaction.query.filter(
+            Transaction.created_at >= today_start,
+            Transaction.created_at < tomorrow_start,
+        ).order_by(Transaction.created_at.desc()).all()
         payouts = Payout.query.order_by(Payout.due_at.asc()).all()
         audit_logs = AuditLog.query.order_by(AuditLog.created_at.desc()).limit(100).all()
         return render_template("admin_dashboard.html", stats=stats, pending=pending, requests=requests, needs_refund=needs_refund, crops=Crop.query.order_by(Crop.name).all(), fraud_flags=FraudFlag.query.filter_by(resolved=False).all(), chart_crop=Crop.query.order_by(Crop.name).first(), businesses=businesses, users=User.query.filter(User.role != "admin").order_by(User.created_at.desc()).all(), payments=Payment.query.order_by(Payment.created_at.desc()).limit(30).all(), order_items=OrderItem.query.order_by(OrderItem.id.desc()).limit(50).all(),
                                transaction_totals={"subtotal":subtotal,"cgst":cgst,"sgst":sgst,"shipping":shipping,"convenience":convenience,"grand":grand},
-                               payouts=payouts, audit_logs=audit_logs, shipping_partners=ShippingPartner.query.filter_by(active=True).all())
+                               today_transactions=today_transactions, payouts=payouts, audit_logs=audit_logs, shipping_partners=ShippingPartner.query.filter_by(active=True).all())
 
     @app.route("/marketplace")
     def marketplace():
@@ -1710,7 +1718,7 @@ def register_routes(app):
         if listing.farmer_id == current_user.id:
             abort(403)
         body = request.form.get("message", "").strip()
-        recent = EnquiryMessage.query.filter_by(sender_id=current_user.id).filter(EnquiryMessage.created_at >= datetime.utcnow() - timedelta(minutes=1)).count()
+        recent = EnquiryMessage.query.filter_by(sender_id=current_user.id).filter(EnquiryMessage.created_at >= utcnow() - timedelta(minutes=1)).count()
         if not body or len(body) > 1000 or recent >= 10:
             flash("Message must contain 1 to 1000 characters; the per-minute message limit is 10.", "danger")
             return redirect(url_for("crop_details", listing_id=listing_id))
@@ -1721,7 +1729,7 @@ def register_routes(app):
             db.session.add(enquiry)
             db.session.flush()
         db.session.add(EnquiryMessage(enquiry_id=enquiry.id, sender_id=current_user.id, body=body))
-        enquiry.last_message_at = datetime.utcnow()
+        enquiry.last_message_at = utcnow()
         db.session.add(Notification(user_id=listing.farmer_id, kind="enquiry", message="New enquiry about " + listing.crop.name))
         if commit_or_rollback():
             flash("Message sent to the farmer.", "success")
@@ -1738,7 +1746,7 @@ def register_routes(app):
         enquiry = db.get_or_404(Enquiry, enquiry_id)
         if not can_view_enquiry(enquiry):
             abort(403)
-        EnquiryMessage.query.filter_by(enquiry_id=enquiry.id).filter(EnquiryMessage.sender_id != current_user.id, EnquiryMessage.read_at.is_(None)).update({"read_at": datetime.utcnow()})
+        EnquiryMessage.query.filter_by(enquiry_id=enquiry.id).filter(EnquiryMessage.sender_id != current_user.id, EnquiryMessage.read_at.is_(None)).update({"read_at": utcnow()})
         if not commit_or_rollback():
             flash("Conversation opened, but read status could not be saved.", "warning")
         return render_template("farmer_dashboard.html" if current_user.role == "farmer" else "buyer_dashboard.html",
@@ -1752,12 +1760,12 @@ def register_routes(app):
         if not can_view_enquiry(enquiry):
             abort(403)
         body = request.form.get("message", "").strip()
-        recent = EnquiryMessage.query.filter_by(sender_id=current_user.id).filter(EnquiryMessage.created_at >= datetime.utcnow() - timedelta(minutes=1)).count()
+        recent = EnquiryMessage.query.filter_by(sender_id=current_user.id).filter(EnquiryMessage.created_at >= utcnow() - timedelta(minutes=1)).count()
         if not body or len(body) > 1000 or recent >= 10 or enquiry.status != "open":
             flash("Message is invalid, rate limit reached, or enquiry is closed.", "danger")
             return redirect(url_for("enquiry_thread", enquiry_id=enquiry.id))
         db.session.add(EnquiryMessage(enquiry_id=enquiry.id, sender_id=current_user.id, body=body))
-        enquiry.last_message_at = datetime.utcnow()
+        enquiry.last_message_at = utcnow()
         recipient = enquiry.farmer_id if current_user.id == enquiry.buyer_id else enquiry.buyer_id
         db.session.add(Notification(user_id=recipient, kind="enquiry", message="New enquiry message"))
         if commit_or_rollback():
@@ -2220,7 +2228,7 @@ def register_routes(app):
             shipment.vehicle_details = request.form.get("vehicle_details", "").strip()[:500] if method == "self" else None
             shipment.self_accepted = method == "self"
             shipment.accepted_by = current_user.id if method == "self" else None
-            shipment.accepted_at = datetime.utcnow() if method == "self" else None
+            shipment.accepted_at = utcnow() if method == "self" else None
             audit("accepted order with " + method + " shipment", "order_item", order_item.id)
             flash("COD order accepted and stock reserved.", "success")
         elif status == "accepted":
@@ -2237,7 +2245,7 @@ def register_routes(app):
             shipment.vehicle_details = request.form.get("vehicle_details", "").strip()[:500] if method == "self" else None
             shipment.self_accepted = method == "self"
             shipment.accepted_by = current_user.id if method == "self" else None
-            shipment.accepted_at = datetime.utcnow() if method == "self" else None
+            shipment.accepted_at = utcnow() if method == "self" else None
             audit("accepted order with " + method + " shipment", "order_item", order_item.id)
             flash("Order accepted. " + ("You will manage self-shipment progress." if method == "self" else "Admin will manage third-party shipment progress."), "success")
         elif status == "rejected":
@@ -2319,7 +2327,7 @@ def register_routes(app):
             profile.verification_status = decision
             profile.verification_reason = request.form.get("reason", "")[:500]
             profile.decided_by = current_user.id
-            profile.decided_at = datetime.utcnow()
+            profile.decided_at = utcnow()
             audit("farmer verification " + decision, "farmer_profile", profile.id, profile.verification_reason)
             flash("Farmer verification " + decision + ".", "success")
             if not commit_or_rollback():
@@ -2395,7 +2403,7 @@ def register_routes(app):
         shipment.status = status
         shipment.self_accepted = request.form.get("self_accepted") == "yes" and item.shipment_method == "self"
         shipment.accepted_by = current_user.id if shipment.self_accepted else None
-        shipment.accepted_at = datetime.utcnow() if shipment.self_accepted else None
+        shipment.accepted_at = utcnow() if shipment.self_accepted else None
         item.shipment_status = shipment.status
         if status == "delivered":
             item.status = "delivered"
@@ -2421,7 +2429,7 @@ def register_routes(app):
         if decision not in ("verified", "rejected"):
             flash("Invalid business verification decision.", "danger")
         else:
-            profile.verification_status, profile.decided_by, profile.decided_at = decision, current_user.id, datetime.utcnow()
+            profile.verification_status, profile.decided_by, profile.decided_at = decision, current_user.id, utcnow()
             if commit_or_rollback():
                 flash("Business account " + decision + ".", "success")
             else:
@@ -2678,9 +2686,12 @@ def register_routes(app):
     @app.route("/transactions")
     @login_required
     def transaction_history():
-        orders = Order.query.filter_by(buyer_id=current_user.id).all() if current_user.role == "buyer" else Order.query.join(OrderItem).filter(OrderItem.farmer_id == current_user.id).all()
-        ids = [o.id for o in orders]
-        txns = Transaction.query.filter(Transaction.order_id.in_(ids)).order_by(Transaction.created_at.desc()).all() if ids else []
+        if current_user.role == "admin":
+            txns = Transaction.query.order_by(Transaction.created_at.desc()).all()
+        else:
+            orders = Order.query.filter_by(buyer_id=current_user.id).all() if current_user.role == "buyer" else Order.query.join(OrderItem).filter(OrderItem.farmer_id == current_user.id).all()
+            ids = [o.id for o in orders]
+            txns = Transaction.query.filter(Transaction.order_id.in_(ids)).order_by(Transaction.created_at.desc()).all() if ids else []
         return render_template("transaction_history.html", transactions=txns)
 
     @app.route("/profile/phone-visibility", methods=["POST"])
@@ -2801,7 +2812,7 @@ def register_routes(app):
             if payout:
                 payout.status = "paid"
                 payout.bank_reference = ref
-                payout.paid_at = datetime.utcnow()
+                payout.paid_at = utcnow()
                 db.session.add(Notification(user_id=item.farmer_id, kind="payout", message="Payout marked paid. Bank reference: " + ref))
                 audit("marked payout paid", "payout", payout.id, "Bank reference recorded")
             if not Transaction.query.filter_by(order_id=item.order_id, kind="payout").filter_by(reference=ref).first():
@@ -2997,15 +3008,15 @@ def register_routes(app):
         return Response(output.getvalue(), mimetype="text/csv", headers={"Content-Disposition": "attachment; filename=planning-report.csv"})
 
     @app.errorhandler(403)
-    def forbidden(error):
+    def forbidden(_error):
         return render_template_string("{% extends 'base.html' %}{% block content %}<main class='container py-5'><h1>403 · Access denied</h1><p>You do not have permission to view this page.</p><a href='{{ url_for(\"index\") }}'>Return home</a></main>{% endblock %}"), 403
 
     @app.errorhandler(404)
-    def not_found(error):
+    def not_found(_error):
         return render_template_string("{% extends 'base.html' %}{% block content %}<main class='container py-5'><h1>404 · Page not found</h1><p>The requested record or page was not found.</p><a href='{{ url_for(\"index\") }}'>Return home</a></main>{% endblock %}"), 404
 
     @app.errorhandler(413)
-    def too_large(error):
+    def too_large(_error):
         return render_template_string("{% extends 'base.html' %}{% block content %}<main class='container py-5'><h1>413 · Image too large</h1><p>Uploads must be 4 MB or smaller.</p></main>{% endblock %}"), 413
 
     @app.errorhandler(400)
@@ -3013,7 +3024,7 @@ def register_routes(app):
         return render_template_string("{% extends 'base.html' %}{% block content %}<main class='container py-5'><h1>400 · Request could not be processed</h1><p>{{ error.description }}</p><a href='{{ request.referrer or url_for(\"index\") }}'>Go back</a></main>{% endblock %}", error=error), 400
 
     @app.errorhandler(500)
-    def server_error(error):
+    def server_error(_error):
         db.session.rollback()
         return render_template_string("{% extends 'base.html' %}{% block content %}<main class='container py-5'><h1>500 · Something went wrong</h1><p>Please try again. Your data has not been intentionally reset.</p></main>{% endblock %}"), 500
 
@@ -3185,7 +3196,6 @@ def register_commands(app):
 
     @app.cli.command("selftest")
     def selftest():
-        import tempfile
         temp = os.path.join(ROOT, "database", "selftest_" + uuid.uuid4().hex + ".db")
         test_upload_dir = os.path.join(ROOT, "database", "selftest_uploads_" + uuid.uuid4().hex)
         test_app = create_app({"TESTING": True, "WTF_CSRF_ENABLED": True, "SECRET_KEY": "selftest-secret",
@@ -3389,7 +3399,7 @@ def register_commands(app):
             with test_app.app_context():
                 order = Order.query.filter_by(buyer_id=User.query.filter_by(email="buyer@test.local").first().id,payment_method="online").order_by(Order.id.desc()).first()
                 pay = Payment.query.filter_by(order_id=order.id).first()
-                oid, rp_oid, amount, order_item_id = order.id, pay.razorpay_order_id, pay.amount_paise, order.items[0].id
+                oid, rp_oid, amount = order.id, pay.razorpay_order_id, pay.amount_paise
                 assert order.total == 156 and amount == 15600
                 assert len(order.items) == 2
                 assert round(sum(item.shipping for item in order.items), 2) == round(order.shipping, 2)
@@ -3406,8 +3416,6 @@ def register_commands(app):
                 assert abs(db.session.get(CropListing,lid).quantity_kg - (initial-2)) < .01
                 assert Transaction.query.filter_by(order_id=oid,kind="payment").count() == 1
                 pay_id = Payment.query.filter_by(order_id=oid).first().id
-                farmer_id = OrderItem.query.filter_by(order_id=oid).first().farmer_id
-                item_id = OrderItem.query.filter_by(order_id=oid).first().id
                 cod_before = db.session.get(CropListing,lid).quantity_kg
             # Refunds have explicit bounds and retain provider reference records.
             client.get("/logout")
@@ -3631,7 +3639,7 @@ def register_commands(app):
                 db.session.flush()
                 l1 = CropListing.query.filter_by(farmer_id=farmer1.id,crop_id=crop.id,status="active").first()
                 q1.listing_id = l1.id
-                bulk_id, quote_id, farmer2_id, l1_id = bulk_req.id, q1.id, farmer2.id, l1.id
+                quote_id = q1.id
                 active_sub = Subscription(buyer_id=buyer.id, farmer_id=farmer1.id, next_due=date.today(), basket_name="Weekly sample")
                 paused_sub = Subscription(buyer_id=buyer.id, farmer_id=farmer1.id, next_due=date.today(), status="paused", basket_name="Paused")
                 db.session.add_all([active_sub,paused_sub])
