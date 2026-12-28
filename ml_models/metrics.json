@@ -664,6 +664,29 @@
       "validation_method": "TimeSeriesSplit with 3 splits (chronological, no shuffle)",
       "validation_samples": 33
     },
+    "962fa3095622c071f426": {
+      "baseline_mae": 0.9554545454545447,
+      "baseline_name": "Last price",
+      "beats_baseline": false,
+      "directional_accuracy": 34.375,
+      "fingerprint": "9cecb52bd6d599f933221e2103f2818905e8720a2328bb8013720d0a01977996",
+      "first_observation": "2026-10-26",
+      "last_observation": "2026-12-25",
+      "mae": 1.085897114598371,
+      "mape": 3.410506586246241,
+      "observations": 61,
+      "rmse": 1.593330178501379,
+      "scope": {
+        "crop_id": "14",
+        "district": "",
+        "market": "",
+        "state": ""
+      },
+      "trained_at": "2026-12-28T14:57:59.938130+00:00",
+      "training_samples": 14,
+      "validation_method": "TimeSeriesSplit with 3 splits (chronological, no shuffle)",
+      "validation_samples": 33
+    },
     "96eb02b41a21bf3bcc1a": {
       "baseline_mae": 2.3151515151515145,
       "baseline_name": "Last price",
@@ -941,6 +964,29 @@
         "scope": "all-markets"
       },
       "trained_at": "2026-12-28T11:37:32.502559+00:00",
+      "training_samples": 14,
+      "validation_method": "TimeSeriesSplit with 3 splits (chronological, no shuffle)",
+      "validation_samples": 33
+    },
+    "db9d864e3b732bd733b9": {
+      "baseline_mae": 0.19484848484848463,
+      "baseline_name": "Last price",
+      "beats_baseline": false,
+      "directional_accuracy": 46.875,
+      "fingerprint": "507f961cdf2bd0a5b1057c863ee2d23563751661526eb4fe37be7b65d43e9609",
+      "first_observation": "2026-10-26",
+      "last_observation": "2026-12-25",
+      "mae": 0.27079800144299665,
+      "mape": 0.9851138069179616,
+      "observations": 61,
+      "rmse": 0.34663264692872303,
+      "scope": {
+        "crop_id": "15",
+        "district": "",
+        "market": "",
+        "state": ""
+      },
+      "trained_at": "2026-12-28T14:58:07.262883+00:00",
       "training_samples": 14,
       "validation_method": "TimeSeriesSplit with 3 splits (chronological, no shuffle)",
       "validation_samples": 33
