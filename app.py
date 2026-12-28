@@ -861,6 +861,7 @@ def import_price_csv(path, unit="per_kg", create_missing=False, filename=None, f
         "arrivals_qty": ("arrivals_qty", "arrivals"),
         "variety": ("variety",),
         "grade": ("grade",),
+        "is_sample": ("is_sample", "sample"),
     }
     report = {
         "rows_read": 0, "inserted": 0, "duplicates_skipped": 0,
@@ -887,6 +888,9 @@ def import_price_csv(path, unit="per_kg", create_missing=False, filename=None, f
                         header = normalized_headers[key]
                         return values.get(str(header).strip().lower(), "")
                 return ""
+            row_is_sample = is_sample or get_value("is_sample").casefold() in {
+                "1", "true", "yes", "y", "sample",
+            }
             crop_name = get_value("crop")
             date_text = get_value("date")
             modal_text = get_value("modal_price")
@@ -975,8 +979,9 @@ def import_price_csv(path, unit="per_kg", create_missing=False, filename=None, f
                 continue
             db.session.add(MarketPrice(
                 crop_id=crop.id, state=state, district=district, market=market,
-                price=modal, price_date=price_date, is_verified=not is_sample,
-                source=source, min_price=min_price, max_price=max_price,
+                price=modal, price_date=price_date, is_verified=not row_is_sample,
+                source="SAMPLE-DEMO" if row_is_sample else source,
+                min_price=min_price, max_price=max_price,
                 arrivals_qty=arrivals, variety=get_value("variety") or None,
                 grade=get_value("grade") or None,
             ))
@@ -3225,6 +3230,38 @@ def register_commands(app):
             data = dict(data or {})
             data["csrf_token"] = csrf
             return client.post(path, data=data, follow_redirects=True)
+        def row_sample_import_check():
+            import tempfile
+            with tempfile.TemporaryDirectory() as import_dir:
+                path = os.path.join(import_dir, "mixed-prices.csv")
+                with open(path, "w", encoding="utf-8", newline="") as price_file:
+                    writer = csv.writer(price_file)
+                    writer.writerow([
+                        "crop", "market", "date", "modal_price", "is_sample",
+                    ])
+                    writer.writerow([
+                        "Wheat", "Sample Test Market", date.today().isoformat(),
+                        "25", "true",
+                    ])
+                    writer.writerow([
+                        "Wheat", "Verified Test Market", date.today().isoformat(),
+                        "26", "",
+                    ])
+                with test_app.app_context():
+                    report = import_price_csv(path, filename="mixed-prices.csv")
+                    wheat = Crop.query.filter_by(name="Wheat").first()
+                    sample = MarketPrice.query.filter_by(
+                        crop_id=wheat.id, market="Sample Test Market",
+                        price_date=date.today(),
+                    ).first()
+                    verified = MarketPrice.query.filter_by(
+                        crop_id=wheat.id, market="Verified Test Market",
+                        price_date=date.today(),
+                    ).first()
+                    assert report["inserted"] == 2
+                    assert sample and not sample.is_verified
+                    assert sample.source == "SAMPLE-DEMO"
+                    assert verified and verified.is_verified
         def register(name, email, role, password="Farmer123"):
             return post("/register", {"name": name, "email": email, "role": role, "password": password, "state": "Test", "phone": "9999999999"})
         def crop_catalog_check():
@@ -3265,6 +3302,7 @@ def register_commands(app):
                 assert Crop.query.filter_by(name="Ladyfinger").count() == 1
         # Save a fresh CSRF session for each client.
         check("CSRF enforced", lambda: (_ for _ in ()).throw(AssertionError("POST without token accepted")) if client.post("/register", data={"name":"x"}) .status_code != 400 else None)
+        check("Per-row sample CSV import", row_sample_import_check)
         check("Crop catalog aliases and legacy data", crop_catalog_check)
         def auth_check():
             register("Farmer", "farmer@test.local", "farmer")
