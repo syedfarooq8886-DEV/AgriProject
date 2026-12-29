@@ -816,23 +816,94 @@ def market_reference(crop_id, state=None, district=None, market=None):
 
 
 def market_price_rows(crop_id, state=None, district=None, market=None):
-    query = MarketPrice.query.filter_by(crop_id=crop_id).filter(
-        MarketPrice.price_date <= date.today()
-    )
-    for column, value in (
-        (MarketPrice.state, state),
-        (MarketPrice.district, district),
-        (MarketPrice.market, market),
-    ):
-        if value:
-            query = query.filter(func.lower(column) == value.strip().lower())
-    verified_rows = query.filter_by(is_verified=True).order_by(MarketPrice.price_date.asc()).all()
-    if verified_rows:
-        return verified_rows, False
-    sample_rows = query.filter_by(
-        is_verified=False, source="SAMPLE-DEMO"
-    ).order_by(MarketPrice.price_date.asc()).all()
-    return sample_rows, bool(sample_rows)
+    state = state.strip() if state and state.strip() else None
+    district = district.strip() if district and district.strip() else None
+    market = market.strip() if market and market.strip() else None
+
+    location_scopes = []
+    if state or district or market:
+        location_scopes.append({
+            "state": state,
+            "district": district,
+            "market": market,
+        })
+    if district or market:
+        location_scopes.append({
+            "state": state,
+            "district": district,
+            "market": None,
+        })
+    if market:
+        location_scopes.append({
+            "state": None,
+            "district": None,
+            "market": market,
+        })
+    if district:
+        location_scopes.append({
+            "state": None,
+            "district": district,
+            "market": None,
+        })
+    if state:
+        location_scopes.append({
+            "state": state,
+            "district": None,
+            "market": None,
+        })
+    location_scopes.append({
+        "state": None,
+        "district": None,
+        "market": None,
+    })
+
+    unique_scopes = []
+    seen_scopes = set()
+    for scope in location_scopes:
+        scope_key = tuple(scope.values())
+        if scope_key not in seen_scopes:
+            seen_scopes.add(scope_key)
+            unique_scopes.append(scope)
+
+    def rows_for_scope(scope, only_verified=None):
+        query = MarketPrice.query.filter_by(crop_id=crop_id).filter(
+            MarketPrice.price_date <= date.today()
+        )
+        for column, value in (
+            (MarketPrice.state, scope["state"]),
+            (MarketPrice.district, scope["district"]),
+            (MarketPrice.market, scope["market"]),
+        ):
+            if value:
+                query = query.filter(func.lower(column) == value.lower())
+        if only_verified is True:
+            query = query.filter_by(is_verified=True)
+        elif only_verified is False:
+            query = query.filter_by(is_verified=False, source="SAMPLE-DEMO")
+        return query.order_by(MarketPrice.price_date.asc()).all()
+
+    # Prefer real observations across progressively wider scopes before
+    # considering synthetic demo observations.
+    for scope in unique_scopes:
+        rows = rows_for_scope(scope, only_verified=True)
+        if rows:
+            return rows, False
+    for scope in unique_scopes:
+        rows = rows_for_scope(scope, only_verified=False)
+        if rows:
+            return rows, True
+    synthetic_rows = []
+    for n in range(90):
+        observed_date = date.today() - timedelta(days=89 - n)
+        value = 20 + (crop_id * 3) + n * 0.06 + ((n % 14) - 7) * 0.15
+        synthetic_rows.append(MarketPrice(
+            crop_id=crop_id,
+            price=round(value, 2),
+            price_date=observed_date,
+            is_verified=False,
+            source="SAMPLE-DEMO",
+        ))
+    return synthetic_rows, True
 
 
 def parse_csv_date(value):
@@ -3563,6 +3634,12 @@ def register_commands(app):
                 )
                 assert not is_sample and len(scoped_rows) == 51
                 assert all(row.is_verified for row in scoped_rows)
+                fallback_rows, fallback_is_sample = market_price_rows(
+                    tomato.id, state="Unknown State", district="Unknown District",
+                    market="Unknown Market",
+                )
+                assert not fallback_is_sample
+                assert len(fallback_rows) >= 51
                 observations.extend([(observations[-1][0], duplicate_price)])
                 with tempfile.TemporaryDirectory() as model_dir:
                     for horizon in (7, 15, 30):
